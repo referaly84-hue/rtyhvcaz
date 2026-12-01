@@ -361,11 +361,28 @@ const ACT_DEFS = [
   { actIndex: 1, title: "Последовательный подробный разбор матчей тура", subtitle: "Впечатления, тактический анализ, ключевые эпизоды и переломные моменты каждой игры" },
   { actIndex: 2, title: "Судейство и спорные эпизоды с Сергеем Лапочкиным", subtitle: "Разбор пенальти, карточек, работы арбитров, протокола VAR и жаркие споры в студии" },
   { actIndex: 3, title: "Интервью и состояние игроков: до, в перерыве и после матчей", subtitle: "Короткий разбор слов тренеров и футболистов, их ожиданий, эмоций и физического тонуса" },
-  { actIndex: 4, title: "Таблицы, расклады команд, бомбардиры и сборная", subtitle: "Турнирные расклады в Кубке России, РПЛ и ФНЛ, шансы претендентов, снайперы, рынок и сборная" },
+  { actIndex: 4, title: "Таблицы, расклады команд, бомбардиры и сборная", subtitle: "Турнирные расклады в РПЛ и Кубке России (Путь РПЛ), шансы претендентов, снайперы, рынок и сборная" },
   { actIndex: 5, title: "Превью следующего тура и прогнозы экспертов", subtitle: "Ожидания от ближайших игр, разбор турнирных сценариев, споры и точные счёта" },
 ];
 
-const ALLOWED_TV_COMPS = new Set(["rpl", "fnl", "cup", "supercup", "national", "national_u21", "2la_gold", "2la_silver", "media"]);
+function isCupRplPathFixture(f: any): boolean {
+  if (!f || String(f.comp || "").toLowerCase() !== "cup") return false;
+  if (f.cupPath === "rpl_group" || f.cupPath === "rpl_playoff") return true;
+  const stg = String(f.cupStage || "").toLowerCase();
+  if (stg.startsWith("rpl_playoff") || stg.startsWith("rpl_")) return true;
+  const lbl = String(f.label || "").toLowerCase();
+  if (lbl.includes("путь рпл") || lbl.includes("пути рпл")) return true;
+  if (!f.cupPath && !f.cupStage && Number(f.round) >= 1 && Number(f.round) <= 6) return true;
+  return false;
+}
+
+function isAllowedTvShowFixture(f: any): boolean {
+  if (!f) return false;
+  const comp = String(f.comp || "").toLowerCase();
+  if (comp === "rpl") return true;
+  if (comp === "cup") return isCupRplPathFixture(f);
+  return false;
+}
 
 function hashStr(s: string): number {
   let h = 2166136261;
@@ -393,14 +410,7 @@ function estimateReplicaSec(text: string): number {
 function compLabelRu(comp: string): string {
   const map: Record<string, string> = {
     rpl: "РПЛ",
-    fnl: "Первая лига (ФНЛ)",
     cup: "Кубок России",
-    supercup: "Суперкубок России",
-    national: "Сборная России",
-    national_u21: "Сборная U21",
-    "2la_gold": "Вторая лига А · Золото",
-    "2la_silver": "Вторая лига А · Серебро",
-    media: "Медиалига",
   };
   return map[comp] || comp.toUpperCase();
 }
@@ -408,9 +418,6 @@ function compLabelRu(comp: string): string {
 function compPriority(comp: string): number {
   if (comp === "rpl") return 1;
   if (comp === "cup") return 2;
-  if (comp === "supercup") return 3;
-  if (comp === "fnl") return 4;
-  if (comp === "national" || comp === "national_u21") return 5;
   return 6;
 }
 
@@ -1195,8 +1202,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const doneGroups = new Map<string, any[]>();
 
     for (const f of allFx) {
-      const comp = String(f.comp || "").toLowerCase();
-      if (!ALLOWED_TV_COMPS.has(comp)) continue;
+      if (!isAllowedTvShowFixture(f)) continue;
       const rk = buildRoundKey(f);
       totals.set(rk, (totals.get(rk) || 0) + 1);
       if (f.status === "done") {
@@ -1282,15 +1288,15 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     let hasRemainingToday = false;
 
     for (const f of allFx) {
+      if (!isAllowedTvShowFixture(f)) continue;
       const comp = String(f.comp || "").toLowerCase();
-      if (!ALLOWED_TV_COMPS.has(comp)) continue;
       const d = String(f.realDate || f.date || "");
       if (d !== dateStr) continue;
       const rk = buildRoundKey(f);
       allRoundsOnDay.add(rk);
       if (!roundsByCompOnDay.has(comp)) roundsByCompOnDay.set(comp, new Set());
       roundsByCompOnDay.get(comp)!.add(rk);
-      if (["rpl", "cup", "supercup", "national"].includes(comp)) {
+      if (comp === "rpl" || comp === "cup") {
         topRoundsOnDay.add(rk);
       }
       if (f.status !== "done" && f.status !== "cancelled") {
@@ -1342,7 +1348,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     return multiMatch || pool[0];
   }
 
-  function computeTournamentScenarios(db: any, allFx: any[], rplTable: any[], fnlTable: any[]) {
+  function computeTournamentScenarios(db: any, allFx: any[], rplTable: any[]) {
     const openFx = allFx.filter((f) => f && f.status !== "done" && f.status !== "cancelled");
     const cupState = db?.cupState2026 || null;
 
@@ -1450,7 +1456,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     }
 
     const cupKnockoutUpcoming = openFx
-      .filter((f) => f.comp === "cup" && f.cupPath !== "rpl_group")
+      .filter((f) => isCupRplPathFixture(f) && f.cupPath !== "rpl_group")
       .slice(0, 8)
       .map((f) => ({
         fixtureId: f.id,
@@ -1537,33 +1543,9 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       };
     });
 
-    // 3. Расклады ФНЛ (34 тура: 1–2 прямой выход в РПЛ, 3–4 стыки, 16–18 вылет)
-    const FNL_TOTAL = 34;
-    const fnlMaxP = Math.max(...fnlTable.map((r: any) => Number(r.p || 0)), 0);
-    const fnlRoundsLeft = Math.max(0, FNL_TOTAL - fnlMaxP);
-    const fnl2 = fnlTable[1];
-    const fnl4 = fnlTable[3];
-    const fnlPromotionRace = fnlTable.slice(0, 7).map((r: any) => {
-      const p = Number(r.p || 0);
-      const rem = Math.max(0, FNL_TOTAL - p);
-      const pts = Number(r.pts || 0);
-      const maxPts = pts + rem * 3;
-      return {
-        pos: r.pos,
-        name: r.name,
-        pts,
-        rem,
-        maxPts,
-        canReachDirectTop2: fnl2 ? maxPts >= Number(fnl2.pts || 0) : true,
-        canReachPlayoffTop4: fnl4 ? maxPts >= Number(fnl4.pts || 0) : true,
-        gapToTop2: fnl2 ? Math.max(0, Number(fnl2.pts || 0) - pts) : 0,
-        gapToTop4: fnl4 ? Math.max(0, Number(fnl4.pts || 0) - pts) : 0,
-      };
-    });
-
     return {
       isCupGroupCriticalStage: cupGroups.some((g) => g.criticalFinish),
-      cupScoringRule: "В групповом этапе Кубка России: победа в основное время = 3 очка, победа по пенальти = 2 очка, поражение по пенальти = 1 очко, поражение в основное время = 0 очков. 1–2 места выходят в 1/8 Пути РПЛ, 3-е — в Путь регионов, 4-е — вылетает.",
+      cupScoringRule: "В групповом этапе Кубка России (Путь РПЛ): победа в основное время = 3 очка, победа по пенальти = 2 очка, поражение по пенальти = 1 очко, поражение в основное время = 0 очков. 1–2 места выходят в 1/8 Пути РПЛ, 3-е — в Путь регионов, 4-е — вылетает.",
       cupGroups,
       cupKnockoutUpcoming,
       rplRoundsTotal: RPL_TOTAL,
@@ -1571,10 +1553,6 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       rplIsEndOfSeason: rplRoundsLeft > 0 && rplRoundsLeft <= 6,
       rplTitleContenders: rplTitleContenders.slice(0, 8),
       rplRelegationBattle,
-      fnlRoundsTotal: FNL_TOTAL,
-      fnlRoundsLeft,
-      fnlIsEndOfSeason: fnlRoundsLeft > 0 && fnlRoundsLeft <= 6,
-      fnlPromotionRace,
     };
   }
 
@@ -1583,8 +1561,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const ssn = ctx.S();
     const allFx = ctx.seasonFx();
     const rplTable = ctx.table("rpl") || [];
-    const fnlTable = ctx.table("fnl") || [];
-    const tournamentScenarios = computeTournamentScenarios(db, allFx, rplTable, fnlTable);
+    const tournamentScenarios = computeTournamentScenarios(db, allFx, rplTable);
     const yestStr = prevDayStr(dateStr);
 
     const mapDone = (f: any) => {
@@ -1625,7 +1602,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       : undefined;
 
     const allDoneFallback = allFx
-      .filter((f) => f.status === "done" && ALLOWED_TV_COMPS.has(String(f.comp || "").toLowerCase()))
+      .filter((f) => f.status === "done" && isAllowedTvShowFixture(f))
       .sort((a, b) => String(b.realDate || b.date || "").localeCompare(String(a.realDate || a.date || "")))
       .slice(0, 10);
 
@@ -1638,7 +1615,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
           .filter(
             (f) =>
               f.status === "done" &&
-              ALLOWED_TV_COMPS.has(String(f.comp || "").toLowerCase()) &&
+              isAllowedTvShowFixture(f) &&
               buildRoundKey(f) !== targetRound.roundKey
           )
           .sort((a, b) => String(b.realDate || b.date || "").localeCompare(String(a.realDate || a.date || "")))
@@ -1688,7 +1665,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     };
 
     const upcomingAll = allFx
-      .filter((f) => (f.status === "scheduled" || f.status === "queued") && ALLOWED_TV_COMPS.has(String(f.comp || "").toLowerCase()))
+      .filter((f) => (f.status === "scheduled" || f.status === "queued") && isAllowedTvShowFixture(f))
       .sort((a, b) =>
         String(a.realDate || a.date || "").localeCompare(String(b.realDate || b.date || "")) ||
         ((String(a.comp || "").toLowerCase() === focusedComp ? 0 : 1) - (String(b.comp || "").toLowerCase() === focusedComp ? 0 : 1)) ||
@@ -1720,7 +1697,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 
     const playersList = Array.isArray(db.players) ? db.players : [];
     const playerRows = playersList
-      .filter((p: any) => ["rpl", "fnl"].includes(teamCompMap.get(p.teamId) || ""))
+      .filter((p: any) => (teamCompMap.get(p.teamId) || "") === "rpl")
       .map((p: any) => {
         const st = p.stats?.[ssn] || p.stats || {};
         const goals = Number(st.goals ?? p.goals ?? 0);
@@ -1744,7 +1721,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       });
 
     const topScorers = [...playerRows].sort((a, b) => b.goals - a.goals || b.ga - a.ga || b.rating - a.rating).slice(0, 8);
-    const topFnlStars = [...playerRows].filter((p) => p.comp === "fnl").sort((a, b) => b.ga - a.ga || b.rating - a.rating).slice(0, 5);
+    const topFnlStars: any[] = [];
 
     const transfers = (Array.isArray(db.transfers) ? db.transfers : [])
       .slice(-8)
@@ -1772,12 +1749,8 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 
     const focusDirective =
       focusedComp === "cup"
-        ? "ГЛАВНЫЙ ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА — КУБОК РОССИИ (~80–85% внимания программы): только что завершился кубковый раунд, поэтому в обзоре, тактике, раскладах и интригах в центре внимания именно Кубок России (группы A–D, очки 3/2/1/0, серии пенальти, Путь РПЛ vs Путь регионов, ротация, шансы на 1-е место и плей-офф). РПЛ и ФНЛ упоминай лишь коротким фоном!"
-        : focusedComp === "rpl"
-          ? "ГЛАВНЫЙ ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА — РПЛ (~80–85% внимания программы): только что завершился тур Премьер-лиги, поэтому главный фокус — на таблице и раскладах РПЛ (чемпионская гонка, топ-3, зона стыков 13–14 и вылета 15–16, очные стыки, бомбардиры РПЛ). Кубок России и ФНЛ упоминай лишь кратко, без перетягивания акцента!"
-          : focusedComp === "fnl"
-            ? "ГЛАВНЫЙ ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА — ПЕРВАЯ ЛИГА (ФНЛ) (~80% внимания программы): фокус на борьбе за топ-2 прямой путёвки в РПЛ, зону стыков (3–4 места) и звёздах ФНЛ, с коротким фоном про РПЛ."
-            : `ГЛАВНЫЙ ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА — ${focusedCompLabel.toUpperCase()}: удерживай основной фокус программы на этом турнире и его участниках.`;
+        ? "ГЛАВНЫЙ ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА — КУБОК РОССИИ (ПУТЬ РПЛ) (~80–85% внимания программы): только что завершился раунд Пути РПЛ Кубка России, поэтому в обзоре, тактике, раскладах и интригах в центре внимания именно Кубок России · Путь РПЛ (группы A–D, очки 3/2/1/0, серии пенальти, ротация, шансы на 1-е место и плей-офф Пути РПЛ). РПЛ упоминай лишь коротким фоном!"
+        : "ГЛАВНЫЙ ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА — РПЛ (~80–85% внимания программы): только что завершился тур Премьер-лиги, поэтому главный фокус — на таблице и раскладах РПЛ (чемпионская гонка, топ-3, зона стыков 13–14 и вылета 15–16, очные стыки, бомбардиры РПЛ). Кубок России (Путь РПЛ) упоминай лишь кратко, без перетягивания акцента!";
 
     return {
       dateStr,
@@ -1809,17 +1782,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         coach: String(ctx.getCoachForTeam(r.id)?.name || "").trim(),
         keyPlayers: getTeamKeyStars(r.id, 2),
       })),
-      fnlLeaders: fnlTable.slice(0, 6).map((r: any) => ({
-        id: r.id,
-        pos: r.pos,
-        name: r.name,
-        p: r.p || 0,
-        pts: r.pts || 0,
-        gf: r.gf || 0,
-        ga: r.ga || 0,
-        coach: String(ctx.getCoachForTeam(r.id)?.name || "").trim(),
-        keyPlayers: getTeamKeyStars(r.id, 2),
-      })),
+      fnlLeaders: [] as any[],
       tournamentScenarios,
       doneMatches,
       otherRecentMatches,
@@ -1845,7 +1808,6 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
   ): { theme: MatchTvThemeSpec; posterHeadline: string; posterPreviewText: string; posterAgenda: string[] } {
     const derbyToday = snap.focusedRound?.matchPairs?.some((m) => m.derby) || snap.todayMatches.find((m) => m.derby);
     const hasCup = snap.focusedRound?.comp === "cup";
-    const hasFnl = snap.focusedRound?.comp === "fnl";
     const roundTitle = snap.focusedRound?.displayTitle || "минувшего тура";
     const matchCount = snap.focusedRound?.playedCount || snap.doneMatches.length;
 
@@ -1899,9 +1861,9 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         badgeBg: "#7c3aed",
       },
       {
-        id: "fnl_cup_grit",
-        dedicationTitle: `Кубок и характер лиги: разбор ${roundTitle}`,
-        dedicationSubtitle: "Полная картина тура, глубина составов, выездная логистика и сценарии следующего дня",
+        id: "cup_rpl_grit",
+        dedicationTitle: `Кубок (Путь РПЛ) и характер лиги: разбор ${roundTitle}`,
+        dedicationSubtitle: "Полная картина тура, глубина составов, ротация и сценарии следующего дня",
         tagline: `АФИША ПРОГРАММЫ · ТУР В ДЕТАЛЯХ`,
         bgStart: "#1a1106",
         bgMid: "#2d1d0a",
@@ -1914,21 +1876,17 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 
     let chosenIdx = (hashStr(dateStr + roundTitle + slotMeta.slotType) + episodeNumber) % THEMES.length;
     if (derbyToday && episodeNumber % 2 === 1) chosenIdx = 0;
-    else if (hasCup || hasFnl) chosenIdx = 4;
+    else if (hasCup) chosenIdx = 4;
 
     const theme = THEMES[chosenIdx];
     const posterHeadline = `${slotMeta.showBrand.toUpperCase()} №${episodeNumber}: ${roundTitle.toUpperCase()}`;
     const focusScopeText = hasCup
-      ? "Главный акцент выпуска — Кубок России, расклады групп и плей-офф"
-      : hasFnl
-        ? "Главный акцент выпуска — Первая лига (ФНЛ) и борьба за повышение"
-        : "Главный акцент выпуска — РПЛ, чемпионская гонка и расклады таблицы";
+      ? "Главный акцент выпуска — Кубок России (Путь РПЛ), расклады групп и плей-офф"
+      : "Главный акцент выпуска — РПЛ, чемпионская гонка и расклады таблицы";
     const posterPreviewText = `В программе подробно разберём все ${matchCount} матч(а) ${roundTitle}. ${focusScopeText}, спорные эпизоды, интервью и прогнозы экспертов — без предварительных спойлеров.`;
     const tableAgendaLine = hasCup
-      ? `03. Расклады Кубка России (группы, плей-офф) и бомбардиры`
-      : hasFnl
-        ? `03. Таблица и расклады ФНЛ, лидеры и бомбардиры`
-        : `03. Таблица и расклады РПЛ (золото, топ-3, стыки) и бомбардиры`;
+      ? `03. Расклады Кубка России · Путь РПЛ (группы, плей-офф) и бомбардиры`
+      : `03. Таблица и расклады РПЛ (золото, топ-3, стыки) и бомбардиры`;
     const posterAgenda = [
       `01. Полный разбор тура: ${roundTitle} (${matchCount} матчей)`,
       `02. Ключевые моменты, судейство (VAR) и интервью`,
@@ -2317,9 +2275,6 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const top4 = snap.rplLeaders[3];
     const bot0 = snap.rplBottom[0];
     const bot1 = snap.rplBottom[snap.rplBottom.length - 1];
-    const fnl0 = snap.fnlLeaders[0];
-    const fnl1 = snap.fnlLeaders[1];
-    const fnl2 = snap.fnlLeaders[2];
     const s0 = snap.topScorers[0];
     const s1 = snap.topScorers[1];
     const s2 = snap.topScorers[2];
@@ -2379,11 +2334,9 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         : "свежие матчи игрового дня";
       const tableSummaryText = snap.focusedRound?.comp === "cup" && snap.tournamentScenarios.cupGroups.length
         ? snap.tournamentScenarios.cupGroups.slice(0, 2).map((g: any) => g.summaryLine).join("; ")
-        : snap.focusedRound?.comp === "fnl" && snap.fnlLeaders.length
-          ? `в ФНЛ сейчас лидируют: ${snap.fnlLeaders.slice(0, 4).map((r: any) => `${r.pos}. «${r.name}» (${r.pts} очк.)`).join(", ")}`
-          : snap.rplLeaders.length
-            ? `после этого тура таблица РПЛ выглядит так: ${snap.rplLeaders.slice(0, 5).map((r: any) => `${r.pos}. «${r.name}» — ${r.pts} очк.`).join(", ")}`
-            : "";
+        : snap.rplLeaders.length
+          ? `после этого тура таблица РПЛ выглядит так: ${snap.rplLeaders.slice(0, 5).map((r: any) => `${r.pos}. «${r.name}» — ${r.pts} очк.`).join(", ")}`
+          : "";
 
       push(
         cherd,
@@ -2842,13 +2795,12 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     if (actIndex === 4) {
       const scen = snap.tournamentScenarios;
       const isCupFocus = snap.focusedComp === "cup";
-      const isFnlFocus = snap.focusedComp === "fnl";
 
       if (isCupFocus && scen.cupGroups.length) {
         push(
           shnyak,
-          `Поскольку только что завершился кубковый раунд, главный акцент сегодня — на таблице и раскладах Кубка России (правило 3/2/1/0 очк.: 3 за победу в основное время, 2 по пенальти, 1 за поражение в серии).`,
-          "Расклады: Кубок России"
+          `Поскольку только что завершился раунд Пути РПЛ Кубка России, главный акцент сегодня — на таблице и раскладах Кубка России (правило 3/2/1/0 очк.: 3 за победу в основное время, 2 по пенальти, 1 за поражение в серии).`,
+          "Расклады: Кубок России · Путь РПЛ"
         );
         scen.cupGroups.slice(0, 4).forEach((grp: any, gIdx: number) => {
           const t0 = grp.teams[0];
@@ -2864,8 +2816,8 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         if (scen.cupKnockoutUpcoming.length) {
           push(
             pisar,
-            `А в плей-офф Кубка уже вырисовываются пары: ${scen.cupKnockoutUpcoming.slice(0, 3).map((k: any) => `${k.pair} (${k.stageLabel})`).join(", ")} — там любая ошибка с ротацией стоит вылета.`,
-            "Расклады: плей-офф Кубка"
+            `А в плей-офф Пути РПЛ Кубка уже вырисовываются пары: ${scen.cupKnockoutUpcoming.slice(0, 3).map((k: any) => `${k.pair} (${k.stageLabel})`).join(", ")} — там любая ошибка с ротацией стоит вылета.`,
+            "Расклады: плей-офф Кубка (Путь РПЛ)"
           );
         }
         if (top1 && top2) {
@@ -2874,20 +2826,6 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
             `Короткой строкой про фон в РПЛ: там «${top1.name}» (${top1.pts} очк.) и «${top2.name}» (${top2.pts} очк.) продолжают гнаться друг за другом, и кубковая нагрузка напрямую влияет на их свежесть к чемпионату.`,
             "Контекст РПЛ"
           );
-        }
-      } else if (isFnlFocus && fnl0) {
-        push(
-          shnyak,
-          `Главный акцент выпуска — Первая лига (ФНЛ, осталось ${scen.fnlRoundsLeft} туров): «${fnl0.name}» держит ${fnl0.pts} очк.${fnl0.keyPlayers?.[0] ? ` (выделяется ${fnl0.keyPlayers[0]})` : ""}${fnl1 ? `, «${fnl1.name}» (${fnl1.pts} очк.) идёт на второй прямой путёвке в РПЛ` : ""}${fnl2 ? `, а «${fnl2.name}» (${fnl2.pts} очк.) цепляется за зону стыков (3–4 места)` : ""}.`,
-          "Таблицы и расклады ФНЛ"
-        );
-        push(
-          pisar,
-          `В верхней части таблицы ФНЛ цена каждой выездной ничьей огромна — длинные перелёты и плотный календарь проверяют глубину состава.`,
-          "Первая лига (ФНЛ)"
-        );
-        if (top1 && top2) {
-          push(cherd, `В РПЛ же фоново лидирует «${top1.name}» (${top1.pts} очк.) при «${top2.name}» (${top2.pts} очк.).`, "Контекст РПЛ");
         }
       } else {
         // Главный фокус — РПЛ!
@@ -2924,10 +2862,8 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         if (scen.cupGroups.length) {
           const g0 = scen.cupGroups[0];
           if (g0) {
-            push(cherd, `Короткой строкой по Кубку России: в ${g0.groupName} лидирует «${g0.teams[0]?.name || "лидер"}» (${g0.teams[0]?.pts || 0} очк.), но главный нерв недели сейчас всё же в РПЛ.`, "Фон: Кубок России");
+            push(cherd, `Короткой строкой по Кубку России (Путь РПЛ): в ${g0.groupName} лидирует «${g0.teams[0]?.name || "лидер"}» (${g0.teams[0]?.pts || 0} очк.), но главный нерв недели сейчас всё же в РПЛ.`, "Фон: Кубок России · Путь РПЛ");
           }
-        } else if (fnl0) {
-          push(shnyak, `Фоново в ФНЛ лидируют «${fnl0.name}» (${fnl0.pts} очк.)${fnl1 ? ` и «${fnl1.name}» (${fnl1.pts} очк.)` : ""}.`, "Фон: ФНЛ");
         }
       }
 
@@ -3373,7 +3309,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         upcomingMatchesCount: snap.upcomingMatches.length,
         transfersCount: snap.transfers.length,
         rplLeader: snap.rplLeaders[0]?.name,
-        fnlLeader: snap.fnlLeaders[0]?.name,
+        fnlLeader: undefined,
         topScorer: snap.topScorers[0]?.name,
         focusedRoundTitle: snap.focusedRound?.displayTitle,
       },
@@ -3432,7 +3368,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 6) НИКОГДА не упоминай количество реплик, хронометраж, «Матч ТВ», ставки, коэффициенты и деньги. Отвечай строго валидным JSON.
 7) ЗАПРЕТ НА ПОВТОРЫ И ДУБЛИ: категорически нельзя повторять одни и те же фразы, вводные штампы, пересказывать уже озвученный счёт по второму кругу или дублировать чужую мысль другими словами! Никакого «договорить то же самое другими словами» — каждая реплика обязана нести абсолютно новую мысль, деталь или расклад.
 8) КОНКРЕТНЫЕ ФАМИЛИИ ИГРОКОВ, ТРЕНЕРОВ И КЛУБОВ: обязательно называй в разборе реальные имена и фамилии футболистов (бомбардиров, распасовщиков, защитников, вратарей, лучших и провалившихся игроков матча), главных тренеров и названия клубов из переданных фактов (scorers, topPerformers, lowPerformers, homeKeyPlayers, awayKeyPlayers, coaches, motm, keyPlayers). Категорически избегай обезличенных фраз вроде «нападающий хозяев» или «вратарь гостей», когда фамилия игрока есть в данных!
-9) ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА: главный приоритет программы всегда принадлежит тому турниру, чей тур только что завершился! Если завершился тур РПЛ — 80–85% аналитики, таблицы и раскладов про РПЛ; если завершился тур Кубка России — 80–85% внимания про Кубок России (группы, очки 3/2/1/0, серии пенальти, Путь РПЛ / Путь регионов, плей-офф), без увода эфира в чужие таблицы.`;
+9) ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА: программа «Ночной разбор» посвящена ИСКЛЮЧИТЕЛЬНО РПЛ и Кубку России (Путь РПЛ)! Главный приоритет программы всегда принадлежит тому из этих двух турниров, чей тур только что завершился: если завершился тур РПЛ — 80–85% аналитики, таблицы и раскладов про РПЛ; если завершился тур Кубка России (Путь РПЛ) — 80–85% внимания про Кубок России · Путь РПЛ (группы A–D, очки 3/2/1/0, серии пенальти, плей-офф Пути РПЛ), без увода эфира в чужие таблицы и другие лиги.`;
   }
 
   function normalizeLineForDedupe(text: string): string {
@@ -3688,7 +3624,6 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const roundTitle = snap.focusedRound?.displayTitle || "сыгранного тура";
     const fComp = snap.focusedComp || "rpl";
     const isCupFocus = fComp === "cup";
-    const isFnlFocus = fComp === "fnl";
     let contextObj: any;
     if (actIndex === 0) {
       const scen = snap.tournamentScenarios;
@@ -3729,9 +3664,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         })),
         ...(isCupFocus
           ? { cupGroupsOverview: scen.cupGroups.map((g: any) => g.summaryLine), rplLeaderBrief: snap.rplStandingsBrief.slice(0, 3) }
-          : isFnlFocus
-            ? { fnlStandingsTop5: snap.fnlLeaders.slice(0, 5), rplLeaderBrief: snap.rplStandingsBrief.slice(0, 3) }
-            : { rplStandingsOverview: snap.rplStandingsBrief.slice(0, 8), rplBottomOverview: snap.rplStandingsBrief.slice(-4) }),
+          : { rplStandingsOverview: snap.rplStandingsBrief.slice(0, 8), rplBottomOverview: snap.rplStandingsBrief.slice(-4) }),
         upcomingTour: snap.upcomingRoundTitle,
         theme: theme.dedicationTitle,
         settledPrevPredictions: settledPrev.slice(0, 14),
@@ -3801,29 +3734,20 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
               cupKnockoutUpcoming: snap.tournamentScenarios.cupKnockoutUpcoming,
               rplBriefContext: snap.rplLeaders.slice(0, 3),
             }
-          : isFnlFocus
-            ? {
-                fnlTop: snap.fnlLeaders,
-                fnlPromotionRace: snap.tournamentScenarios.fnlPromotionRace,
-                fnlStars: snap.topFnlStars,
-                rplBriefContext: snap.rplLeaders.slice(0, 3),
-              }
-            : {
-                rplTop: snap.rplLeaders,
-                rplBottom: snap.rplBottom,
-                rplRoundsLeft: snap.tournamentScenarios.rplRoundsLeft,
-                rplIsEndOfSeason: snap.tournamentScenarios.rplIsEndOfSeason,
-                rplTitleContenders: snap.tournamentScenarios.rplTitleContenders,
-                rplRelegationBattle: snap.tournamentScenarios.rplRelegationBattle,
-                cupSummaryBrief: snap.tournamentScenarios.cupGroups.slice(0, 2).map((g: any) => g.summaryLine),
-                fnlTopBrief: snap.fnlLeaders.slice(0, 3),
-              }),
+          : {
+              rplTop: snap.rplLeaders,
+              rplBottom: snap.rplBottom,
+              rplRoundsLeft: snap.tournamentScenarios.rplRoundsLeft,
+              rplIsEndOfSeason: snap.tournamentScenarios.rplIsEndOfSeason,
+              rplTitleContenders: snap.tournamentScenarios.rplTitleContenders,
+              rplRelegationBattle: snap.tournamentScenarios.rplRelegationBattle,
+              cupSummaryBrief: snap.tournamentScenarios.cupGroups.slice(0, 2).map((g: any) => g.summaryLine),
+            }),
         topScorers: snap.topScorers,
         transfers: snap.transfers,
         foreignOffers: snap.foreignOffers,
         nationalMainNext: snap.nationalMainNext,
         nationalU21Next: snap.nationalU21Next,
-        ruleNote: "В ФНЛ зарубежные топ-клубы не заходят — только редкие скромные клубы и слабые лиги.",
       };
     } else {
       const upFxList = (snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches).slice(0, 8);
@@ -3887,19 +3811,17 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const minL = actIndex === 3 ? 3 : Math.max(24, targetLines - 4);
     const maxL = actIndex === 3 ? 5 : Math.max(targetLines + 6, actIndex === 5 ? predictions.length + 14 : targetLines + 4);
     const act4TournamentInstruction = isCupFocus
-      ? `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур КУБКА РОССИИ! ~80–85% этого раздела посвяти ИМЕННО раскладам в Кубке России (cupGroups А–D, что нужно каждой команде за оставшиеся 1–2–3 тура для 1-го места / 1/8 Пути РПЛ / Пути регионов / избежания вылета по правилам 3/2/1/0 очк. + cupKnockoutUpcoming)!
+      ? `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур КУБКА РОССИИ (ПУТЬ РПЛ)! ~80–85% этого раздела посвяти ИМЕННО раскладам в Кубке России · Путь РПЛ (cupGroups A–D, что нужно каждой команде за оставшиеся 1–2–3 тура для 1-го места / 1/8 Пути РПЛ / избежания вылета по правилам 3/2/1/0 очк. + cupKnockoutUpcoming)!
 - РПЛ (rplBriefContext) упоминай только коротким фоном в 1–2 фразах (кто сейчас в тонусе в чемпионате), не перетягивай главный фокус с Кубка!`
-      : isFnlFocus
-        ? `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур ПЕРВОЙ ЛИГИ (ФНЛ)! Разбери подробно гонку в ФНЛ (fnlPromotionRace — кто выходит напрямую 1–2 и в стыки 3–4, звёзды fnlStars), а РПЛ упоминай только кратко!`
-        : `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур РПЛ! ~80–85% этого раздела посвяти ИМЕННО раскладам и таблице РПЛ (rplTitleContenders — кто сколько очков должен набрать и с кем играет, rplRelegationBattle — борьба за стыки 13–14 и спасение от 15–16, ключевые игроки и тренеры клубов РПЛ)!
-- Кубок России (cupSummaryBrief) и ФНЛ (fnlTopBrief) затронь лишь 1–2 короткими репликами для общего фона, НЕ уводи фокус с РПЛ!`;
+      : `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур РПЛ! ~80–85% этого раздела посвяти ИМЕННО раскладам и таблице РПЛ (rplTitleContenders — кто сколько очков должен набрать и с кем играет, rplRelegationBattle — борьба за стыки 13–14 и спасение от 15–16, ключевые игроки и тренеры клубов РПЛ)!
+- Кубок России · Путь РПЛ (cupSummaryBrief) затронь лишь 1–2 короткими репликами для общего фона, НЕ уводи фокус с РПЛ!`;
 
     const tourInstruction =
       actIndex === 0
         ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). ОБЯЗАТЕЛЬНАЯ ПОСЛЕДОВАТЕЛЬНОСТЬ ОТКРЫТИЯ ПРОГРАММЫ «${slotMeta.showBrand}» (без единого повтора мыслей или фраз!):
 (1) ПРИВЕТСТВИЕ И МЕСТО ДЕЙСТВИЯ: ${experts[0]?.name || "Георгий Черданцев"} (speakerId: "${experts[0]?.id || "cherdantsev"}") тепло приветствует зрителей (${slotMeta.isNight ? "прямой ночной эфир" : "живой эфир"}) и рассказывает, где все находятся (футбольная студия канала «ТВ», программа «${slotMeta.showBrand}»);
 (2) ПРЕДСТАВЛЕНИЕ ВСЕХ УЧАСТНИКОВ: далее ведущий называет себя и поимённо представляет КАЖДОГО участника из participantsToIntroduce (${allParticipantNames}) — включая судейского эксперта ${refereeExpert.name}, который подключится позже, — а каждый эксперт за столом (${panelNames}) отвечает короткой живой репликой в своём характере (topicTag «Приветствие и студия» / «Представление участников»);
-(3) КОРОТКИЙ ОБЗОР ТУРА И ТАБЛИЦЫ ПЕРЕД ДИСКУССИЕЙ (ОБЯЗАТЕЛЬНО ДО АНАЛИЗА И СПОРОВ!): в 2–4 ёмких живых репликах (topicTag «Обзор тура и таблицы») ведущий или Дмитрий Шнякин кратко подводит черту под ${roundTitle}: что тур ${snap.focusedCompLabel} завершился, результаты вышли очень разными, коротко и чётко озвучивает результаты сыгранных игр (с фамилиями авторов голов и героев из scorers / topPerformers) и актуальную таблицу ИМЕННО этого турнира (${isCupFocus ? "cupGroupsOverview" : isFnlFocus ? "fnlStandingsTop5" : "rplStandingsOverview"}) — главное НЕ повторять эту сводку позже!;
+(3) КОРОТКИЙ ОБЗОР ТУРА И ТАБЛИЦЫ ПЕРЕД ДИСКУССИЕЙ (ОБЯЗАТЕЛЬНО ДО АНАЛИЗА И СПОРОВ!): в 2–4 ёмких живых репликах (topicTag «Обзор тура и таблицы») ведущий или Дмитрий Шнякин кратко подводит черту под ${roundTitle}: что тур ${snap.focusedCompLabel} завершился, результаты вышли очень разными, коротко и чётко озвучивает результаты сыгранных игр (с фамилиями авторов голов и героев из scorers / topPerformers) и актуальную таблицу ИМЕННО этого турнира (${isCupFocus ? "cupGroupsOverview" : "rplStandingsOverview"}) — главное НЕ повторять эту сводку позже!;
 (4) ДИСКУССИЯ И ПРОШЛЫЕ ПРОГНОЗЫ: и только ПОСЛЕ этого обзора студия идёт в эмоциональную дискуссию по ${snap.focusedCompLabel} с фамилиями игроков и тренеров, разбор прошлых прогнозов и мостик к первому матчу.`
         : actIndex === 1
           ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). Разбери ПОСЛЕДОВАТЕЛЬНО, матч за матчем, каждую игру из playedRoundMatches («${roundTitle}», всегда указывай focusFixtureId). Обязательно акцентируй внимание на КОНКРЕТНЫХ футболистах и тренерах из scorers, topPerformers, lowPerformers, substitutions, homeKeyPlayers, awayKeyPlayers, coaches, motm!${isCupFocus ? " Подчеркни кубковую специфику (ротация, цена ошибки в группе/плей-офф, очки 3/2/1/0, серии пенальти)." : ""} ПО КАЖДОМУ МАТЧУ ОБЯЗАТЕЛЬНЫ ВСЕ 4 ЭТАПА (глубоко, БЕЗ ПОВТОРОВ фраз и без пересказа счёта по второму кругу!): (1) впечатления и нерв матча; (2) тактический анализ, замены и персоналии; (3) ключевые и переломные эпизоды; (4) выводы и плавная связка к следующему матчу (в конце — мостик к судейству).`
@@ -4852,8 +4774,7 @@ ${JSON.stringify(spec5.contextObj)}
    */
   async function onRoundCompleted(finishedFixture: any): Promise<MatchTvEpisode | null> {
     if (process.env.NODE_ENV === "test" || !finishedFixture) return null;
-    const comp = String(finishedFixture.comp || "").toLowerCase();
-    if (!ALLOWED_TV_COMPS.has(comp)) return null;
+    if (!isAllowedTvShowFixture(finishedFixture)) return null;
 
     const store = ensureStore();
     if (store.scheduleConfig.secondSlotMode !== "auto_on_round_or_time") return null;
