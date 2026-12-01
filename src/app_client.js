@@ -150,16 +150,6 @@ function getClientLineupLockInfo(f, nowMs = Date.now()) {
     };
   }
   const hasExplicitRealDate = f?.hasRealSchedule !== false && /^\d{4}-\d{2}-\d{2}$/.test(String(f.realDate || '').trim());
-  if (!hasExplicitRealDate && !Number.isFinite(f?.realStartAt) && !Number.isFinite(f?.lineupLockAt)) {
-    return {
-      locked: !!f?.lineupLocked,
-      reason: f?.lineupLocked ? 'time' : null,
-      lockAt: null,
-      kickoffAt: null,
-      remainingToLockMs: Infinity,
-      remainingToKickoffMs: Infinity
-    };
-  }
   let kickoffAt = Number.isFinite(f?.realStartAt) ? Number(f.realStartAt) : null;
   if (kickoffAt === null && hasExplicitRealDate) {
     const rd = String(f?.realDate || '').trim();
@@ -172,17 +162,39 @@ function getClientLineupLockInfo(f, nowMs = Date.now()) {
   const lockAt = Number.isFinite(f?.lineupLockAt)
     ? Number(f.lineupLockAt)
     : (kickoffAt !== null ? kickoffAt - LINEUP_LOCK_BEFORE_MS : null);
+  const hasSubmitted = f?.intraSquad ? !!(f.homeLineup && f.awayLineup) : !!f?.lineup;
+  if (f?.lineupLockReason === 'postponed_submitted' || (f?.postponed && hasSubmitted)) {
+    return {
+      locked: true,
+      reason: 'postponed_submitted',
+      lockAt,
+      kickoffAt,
+      remainingToLockMs: 0,
+      remainingToKickoffMs: kickoffAt !== null ? Math.max(0, kickoffAt - nowMs) : 0
+    };
+  }
+  const serverTimeLocked = !!(f?.lineupLocked && f?.lineupLockReason !== 'postponed_submitted');
+  if (!hasExplicitRealDate && !Number.isFinite(f?.realStartAt) && !Number.isFinite(f?.lineupLockAt)) {
+    return {
+      locked: serverTimeLocked,
+      reason: serverTimeLocked ? 'time' : null,
+      lockAt: null,
+      kickoffAt: null,
+      remainingToLockMs: Infinity,
+      remainingToKickoffMs: Infinity
+    };
+  }
   if (lockAt === null) {
     return {
-      locked: !!f?.lineupLocked,
-      reason: f?.lineupLocked ? 'time' : null,
+      locked: serverTimeLocked,
+      reason: serverTimeLocked ? 'time' : null,
       lockAt: null,
       kickoffAt,
       remainingToLockMs: Infinity,
       remainingToKickoffMs: Infinity
     };
   }
-  const locked = !!f?.lineupLocked || nowMs >= lockAt;
+  const locked = serverTimeLocked || nowMs >= lockAt;
   return {
     locked,
     reason: locked ? 'time' : null,
@@ -1699,6 +1711,11 @@ window.openMatchScheduleModal = async function(fixtureOrId, onSaved) {
         f.stadium = stadium;
         f.neutralField = neutralField;
         f.noRestrictions = noRestrictions;
+        if (res?.fixture) {
+          f.postponed = !!res.fixture.postponed;
+          if (res.fixture.realStartAt !== undefined) f.realStartAt = res.fixture.realStartAt;
+          if (res.fixture.lineupLockAt !== undefined) f.lineupLockAt = res.fixture.lineupLockAt;
+        }
 
         // Also update matching fixture in S.st.fixtures
         if (S.st && S.st.fixtures) {
@@ -1713,6 +1730,11 @@ window.openMatchScheduleModal = async function(fixtureOrId, onSaved) {
               realTime: rTime,
               stadium,
               neutralField,
+              ...(res?.fixture ? {
+                postponed: !!res.fixture.postponed,
+                realStartAt: res.fixture.realStartAt,
+                lineupLockAt: res.fixture.lineupLockAt
+              } : {}),
               noRestrictions
             });
           }
@@ -2822,7 +2844,7 @@ function renderCornerEditTimer() {
   const nextActiveKeys = new Set();
 
   for (const m of locks) {
-    if (Number.isFinite(m.lineupLockAt)) {
+    if (!m.lineupLocked && m.lineupLockReason !== 'postponed_submitted' && Number.isFinite(m.lineupLockAt)) {
       const rem = m.lineupLockAt - nowMs;
       const key = `lineup:${m.fid}`;
       if (rem <= 0) {
@@ -3248,6 +3270,7 @@ const fxRow = (f, showComp = false) => {
     ${f.derby ? '<span class="tag derby">дерби</span>' : ''}
     ${f.rivalry ? '<span class="tag" style="background:#ede9fe;color:#5b21b6;border-color:#c4b5fd">принципиальный</span>' : ''}
     ${st}
+    ${f.postponed && f.status !== 'done' ? '<span class="tag" title="Матч перенесён: клубы с уже поданным составом не могут его менять" style="background:#fef3c7;color:#92400e;border-color:#fde68a;font-size:10.5px;font-weight:700">📅 Перенесён</span>' : ''}
     ${f.noRestrictions ? '<span class="tag" title="Администратор снял все ограничения на этот матч (выезд, состав, лимит, дедлайн и др.)" style="background:#ecfeff;color:#0e7490;border-color:#67e8f9;font-size:10.5px;font-weight:700">🔓 Без ограничений</span>' : ''}
     ${f.tech ? `<span class="tag" title="${e(f.note || 'Техническое поражение')}" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5;font-size:10.5px;font-weight:700">ТП</span>` : ''}
     ${f.pen ? `<span class="tag">пен. ${f.pen.hg}:${f.pen.ag}</span>` : ''}
@@ -5898,9 +5921,10 @@ function paintMatch() {
           f.realTime = rt;
           f.stadium = stad;
           f.neutralField = neut;
+          if (res?.fixture) f.postponed = !!res.fixture.postponed;
           if (S.st?.fixtures) {
             const mSt = S.st.fixtures.find(x => x.id === f.id);
-            if (mSt) Object.assign(mSt, { gameDate: gd, gameTime: gt, date: gd, time: gt, realDate: rd, realTime: rt, stadium: stad, neutralField: neut });
+            if (mSt) Object.assign(mSt, { gameDate: gd, gameTime: gt, date: gd, time: gt, realDate: rd, realTime: rt, stadium: stad, neutralField: neut, ...(res?.fixture ? { postponed: !!res.fixture.postponed } : {}) });
           }
           toast('Дата и время матча успешно сохранены!');
           drawMatch(app, id);
@@ -11262,9 +11286,15 @@ async function pgClub(app) {
     let badgeStyle = 'display:none';
     let badgeTitle = '';
     if (li.locked) {
-      badgeText = logInfo ? '🔒 Все правки закрыты' : '🔒 Правки закрыты';
-      badgeStyle = 'background:#fef2f2;color:#991b1b;border-color:#fca5a5';
-      badgeTitle = 'Менее чем за 10 минут до матча редактирование закрыто';
+      if (li.reason === 'postponed_submitted') {
+        badgeText = '🔒 Перенесён · состав подан';
+        badgeStyle = 'background:#fef2f2;color:#991b1b;border-color:#fca5a5';
+        badgeTitle = 'Матч перенесён: состав уже был подан, менять его больше нельзя';
+      } else {
+        badgeText = logInfo ? '🔒 Все правки закрыты' : '🔒 Правки закрыты';
+        badgeStyle = 'background:#fef2f2;color:#991b1b;border-color:#fca5a5';
+        badgeTitle = 'Менее чем за 10 минут до матча редактирование закрыто';
+      }
     } else if (logLi?.locked) {
       const rem = li.remainingToLockMs;
       badgeText = (Number.isFinite(rem) && rem > 0 && rem <= 60 * 60 * 1000)
@@ -11317,7 +11347,8 @@ async function pgClub(app) {
       : '';
     const bonusInfo = !isIntra ? (c.matchBonuses?.byFixtureId?.[f.id] || null) : null;
     const hasActiveBonus = !!(bonusInfo && (bonusInfo.teamBonus?.enabled || (bonusInfo.playerBonuses || []).length));
-    const bonusBtnStripLabel = lockInfo.locked ? '👁️ Посмотреть премиальные' : 'Изменить премиальные';
+    const timeLocked = lockInfo.locked && lockInfo.reason !== 'postponed_submitted';
+    const bonusBtnStripLabel = timeLocked ? '👁️ Посмотреть премиальные' : 'Изменить премиальные';
     const bonusStripHtml = hasActiveBonus ? `
       <div style="margin-top:8px;font-size:12.5px;padding:7px 12px;border-radius:7px;border:1px solid #86efac;background:#f0fdf4;color:#166534;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <span><b>💰 Премиальные на матч:</b> ${e(bonusInfo.shortSummary)}${bonusInfo.motivationLabel ? ` · ${e(bonusInfo.motivationLabel)}` : ''}</span>
@@ -11343,7 +11374,7 @@ async function pgClub(app) {
             <div style="margin-top:3px">${formatFxTimes(f)}</div>
           </div>
         </div>
-        <span>${f.noRestrictions ? '<span class="tag" style="background:#ecfeff;color:#0e7490;border-color:#67e8f9;font-weight:700">🔓 Без ограничений</span> ' : ''}${isIntra ? '<span class="tag" style="background:#f0fdf4;color:#15803d;border-color:#86efac">спарринг</span> ' : ''}${f.derby ? '<span class="tag derby">дерби</span> ' : ''}${f.rivalry ? '<span class="tag" style="background:#ede9fe;color:#5b21b6;border-color:#c4b5fd">принципиальный</span> ' : ''}${statusBadge}${logStatusBadge}${lockBadgeHtml}</span>
+        <span>${f.noRestrictions ? '<span class="tag" style="background:#ecfeff;color:#0e7490;border-color:#67e8f9;font-weight:700">🔓 Без ограничений</span> ' : ''}${f.postponed ? '<span class="tag" style="background:#fef3c7;color:#92400e;border-color:#fde68a;font-weight:700" title="Матч перенесён">📅 Перенесён</span> ' : ''}${isIntra ? '<span class="tag" style="background:#f0fdf4;color:#15803d;border-color:#86efac">спарринг</span> ' : ''}${f.derby ? '<span class="tag derby">дерби</span> ' : ''}${f.rivalry ? '<span class="tag" style="background:#ede9fe;color:#5b21b6;border-color:#c4b5fd">принципиальный</span> ' : ''}${statusBadge}${logStatusBadge}${lockBadgeHtml}</span>
       </div>
       ${subFormatLine}
       ${bonusStripHtml}
@@ -11351,8 +11382,8 @@ async function pgClub(app) {
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn alt sm open">${openBtnLabel}</button>
         ${logInfo ? `<button type="button" class="btn alt sm open-logistics" data-log-fid="${e(f.id)}" style="white-space:nowrap">${logBtnLabel}</button>` : ''}
-        ${!isIntra && !hasActiveBonus ? `<button type="button" class="btn alt sm open-bonuses" data-bonus-fid="${e(f.id)}" data-has-bonus="0" ${lockInfo.locked ? 'disabled title="До начала матча осталось менее 10 минут"' : ''}>💰 Премиальные на матч</button>` : ''}
-        ${isIntra ? `<button type="button" class="btn sm intra-cancel" data-intra-cancel="${e(f.id)}" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5" ${lockInfo.locked ? 'disabled title="Отмена спарринга закрыта менее чем за 10 минут до матча"' : ''}>Отменить спарринг</button>` : ''}
+        ${!isIntra && !hasActiveBonus ? `<button type="button" class="btn alt sm open-bonuses" data-bonus-fid="${e(f.id)}" data-has-bonus="0" ${timeLocked ? 'disabled title="До начала матча осталось менее 10 минут"' : ''}>💰 Премиальные на матч</button>` : ''}
+        ${isIntra ? `<button type="button" class="btn sm intra-cancel" data-intra-cancel="${e(f.id)}" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5" ${timeLocked ? 'disabled title="Отмена спарринга закрыта менее чем за 10 минут до матча"' : ''}>Отменить спарринг</button>` : ''}
       </div>
       <div class="form"></div>
     </div>`;
@@ -11376,12 +11407,12 @@ async function pgClub(app) {
       const openBtn = p.querySelector('.open');
       const bonusBtn = p.querySelector('.open-bonuses');
       const intraCancelBtn = p.querySelector('.intra-cancel');
-      if (li.locked) {
-        if (openBtn) {
-          openBtn.textContent = f.intraSquad
-            ? '👁️ Посмотреть составы и тактику'
-            : '👁️ Посмотреть состав и тактику';
-        }
+      if (li.locked && openBtn) {
+        openBtn.textContent = f.intraSquad
+          ? '👁️ Посмотреть составы и тактику'
+          : '👁️ Посмотреть состав и тактику';
+      }
+      if (li.locked && li.reason !== 'postponed_submitted') {
         if (bonusBtn) {
           if (bonusBtn.dataset.hasBonus === '1') {
             bonusBtn.textContent = '👁️ Посмотреть премиальные';
@@ -11432,7 +11463,8 @@ async function pgClub(app) {
     p.querySelector('.open-bonuses')?.addEventListener('click', async () => {
       if (!f) return;
       const bonusBtn = p.querySelector('.open-bonuses');
-      if (getClientLineupLockInfo(f).locked && bonusBtn?.dataset.hasBonus !== '1') {
+      const curBonusLock = getClientLineupLockInfo(f);
+      if (curBonusLock.locked && curBonusLock.reason !== 'postponed_submitted' && bonusBtn?.dataset.hasBonus !== '1') {
         updateCardLockBadges();
         return toast('До начала матча осталось менее 10 минут — назначить премиальные уже нельзя', 1);
       }
@@ -11452,7 +11484,8 @@ async function pgClub(app) {
       }
     });
     p.querySelector('.intra-cancel')?.addEventListener('click', () => {
-      if (getClientLineupLockInfo(f).locked) {
+      const curCancelLock = getClientLineupLockInfo(f);
+      if (curCancelLock.locked && curCancelLock.reason !== 'postponed_submitted') {
         updateCardLockBadges();
         return toast('До начала матча осталось менее 10 минут — отменить спарринг уже нельзя', 1);
       }
@@ -13048,7 +13081,10 @@ function lineupForm(box, f, c, withT, app) {
       </div>`
     : '';
 
-  box.innerHTML = `${noRestrictionsBanner}<div class="lineup-lock-notice" style="display:none;margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12.5px;font-weight:600">🔒 До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя (доступен только просмотр).</div>
+  const postponedInfoBanner = (f.postponed && !getClientLineupLockInfo(f).locked)
+    ? `<div style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12.5px">📅 <b>Матч перенесён:</b> ваш состав ещё не был подан, поэтому его можно подать по обычному правилу${noRestrictions ? ' (на матч сняты ограничения)' : ' (не позднее чем за 10 минут до начала)'}. После подачи изменить состав на перенесённый матч будет нельзя.</div>`
+    : '';
+  box.innerHTML = `${noRestrictionsBanner}${postponedInfoBanner}<div class="lineup-lock-notice" style="display:none;margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12.5px;font-weight:600">🔒 До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя (доступен только просмотр).</div>
   ${(isFriendlyComp || subRules.isCustom || matchFmt.isCustom || varRule.isCustom || tbRule.isCustom) ? `<div style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;font-size:12.5px">⏱ <b>Формат матча:</b> ${e(matchFmt.label)} · 🔄 <b>Замены:</b> ${e(subRules.label)} · ⚖️ <b>При ничьей:</b> ${e(tbRule.shortLabel)} · 📺 <b>VAR:</b> ${e(varRule.shortLabel)}${(f.friendlyConditions || f.note) ? ` · <span class="muted">${e(f.friendlyConditions || f.note)}</span>` : ''}</div>` : ''}
   <label>Схема <span class="muted small">(можно ввести абсолютно любую: 4-1-2-1-2, 3-2-2-2-1, 5-5, 10 и т.д.)</span></label>
   <div class="fm-row-box">
@@ -13136,16 +13172,31 @@ function lineupForm(box, f, c, withT, app) {
   const isCompleteFormation = fmStr => clientIsValidFormationInput(fmStr);
 
   let bonusEditorApi = null;
-  const isLineupLocked = () => getClientLineupLockInfo(f).locked;
+  const getLineupLockState = () => getClientLineupLockInfo(f);
+  const isLineupLocked = () => getLineupLockState().locked;
+  const getLineupLockToast = () => (getLineupLockState().reason === 'postponed_submitted'
+    ? 'Матч перенесён — состав уже был подан, поэтому менять его больше нельзя'
+    : 'До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя');
   const applyLineupLockUi = () => {
-    const locked = isLineupLocked();
+    const lockState = getLineupLockState();
+    const locked = lockState.locked;
+    const isPostponedLock = lockState.reason === 'postponed_submitted';
     const notice = box.querySelector('.lineup-lock-notice');
-    if (notice) notice.style.display = locked ? '' : 'none';
+    if (notice) {
+      notice.style.display = locked ? '' : 'none';
+      notice.textContent = isPostponedLock
+        ? '🔒 Матч перенесён — состав уже был подан, поэтому менять его больше нельзя (доступен только просмотр).'
+        : '🔒 До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя (доступен только просмотр).';
+    }
     const deadlineNote = box.querySelector('.lineup-deadline-note');
     if (deadlineNote) {
       deadlineNote.textContent = locked
-        ? '🔒 До начала матча осталось менее 10 минут — вносить правки в настройки матча уже нельзя.'
-        : 'Состав, тактику и премиальные на матч можно менять не позднее чем за 10 минут до начала матча.';
+        ? (isPostponedLock
+            ? '🔒 Матч перенесён — состав уже подан, правки больше недоступны.'
+            : '🔒 До начала матча осталось менее 10 минут — вносить правки в настройки матча уже нельзя.')
+        : (f.postponed && !noRestrictions
+            ? 'Матч перенесён: состав можно подать не позднее чем за 10 минут до начала (после подачи изменить его будет нельзя).'
+            : 'Состав, тактику и премиальные на матч можно менять не позднее чем за 10 минут до начала матча.');
       deadlineNote.style.color = locked ? '#991b1b' : '';
     }
     if (!locked) return;
@@ -13154,7 +13205,11 @@ function lineupForm(box, f, c, withT, app) {
     });
     if (bonusEditorApi?.applyLockUi) bonusEditorApi.applyLockUi();
     const saveBtn = box.querySelector('.save');
-    if (saveBtn) saveBtn.title = 'Редактирование закрыто менее чем за 10 минут до матча';
+    if (saveBtn) {
+      saveBtn.title = isPostponedLock
+        ? 'Матч перенесён — состав уже был подан, менять его больше нельзя'
+        : 'Редактирование закрыто менее чем за 10 минут до матча';
+    }
   };
 
   const getSelected = () => {
@@ -13342,7 +13397,7 @@ function lineupForm(box, f, c, withT, app) {
         : (validSubs.length && subSim.maxLeg !== legOnPitch ? ` (с заменами до ${subSim.maxLeg}/${limit.onPitch})` : '');
       legionInfo = ` · <span style="font-weight:700;color:${isOver ? '#dc2626' : '#15803d'}">⚡ Легионеров на поле: ${legOnPitch}/${limit.onPitch} (лимит ${limit.label})${startOver ? ' — ПРЕВЫШЕН ЛИМИТ!' : subSuffix}</span>`;
       const saveBtn = box.querySelector('.save');
-      if (saveBtn) {
+      if (saveBtn && !isLineupLocked()) {
         if (isOver) {
           saveBtn.disabled = true;
           saveBtn.title = startOver
@@ -13573,7 +13628,7 @@ function lineupForm(box, f, c, withT, app) {
     clearTacticsBtn.onclick = async () => {
       if (isLineupLocked()) {
         applyLineupLockUi();
-        return toast('До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя', 1);
+        return toast(getLineupLockToast(), 1);
       }
       if (!tcEl.value.length) return;
       clearTacticsBtn.disabled = true;
@@ -13603,7 +13658,7 @@ function lineupForm(box, f, c, withT, app) {
     clearSpeechBtn.onclick = async () => {
       if (isLineupLocked()) {
         applyLineupLockUi();
-        return toast('До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя', 1);
+        return toast(getLineupLockToast(), 1);
       }
       if (!spEl.value.length) return;
       clearSpeechBtn.disabled = true;
@@ -13633,7 +13688,7 @@ function lineupForm(box, f, c, withT, app) {
     clearTrainingBtn.onclick = async () => {
       if (isLineupLocked()) {
         applyLineupLockUi();
-        return toast('До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя', 1);
+        return toast(getLineupLockToast(), 1);
       }
       if (!trEl.value.length) return;
       clearTrainingBtn.disabled = true;
@@ -13652,7 +13707,7 @@ function lineupForm(box, f, c, withT, app) {
     applyPresetBtn.onclick = () => {
       if (isLineupLocked()) {
         applyLineupLockUi();
-        return toast('До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя', 1);
+        return toast(getLineupLockToast(), 1);
       }
       const idx = presetSel.value === '' ? -1 : Number(presetSel.value);
       const pr = presets[idx];
@@ -13685,7 +13740,7 @@ function lineupForm(box, f, c, withT, app) {
   box.querySelector('.save').onclick = async () => {
     if (isLineupLocked()) {
       applyLineupLockUi();
-      return toast('До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя', 1);
+      return toast(getLineupLockToast(), 1);
     }
     const { sPids: starters, bPids: bench } = getSelected();
     const validSubs = getNormalizedPlannedSubs(starters, bench);
@@ -13839,6 +13894,7 @@ function intraLineupForm(box, f, c, withT, app) {
   box.innerHTML = `
     <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
       ${noRestrictions ? `<div style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#ecfeff;border:1px solid #67e8f9;color:#155e75;font-size:12.5px">🔓 <b>Ограничения на этот матч сняты администратором:</b> разрешены травмированные/дисквалифицированные игроки, не проверяется 10-минутный дедлайн, наличие вратаря и точное число игроков (достаточно от 1 до 11 в каждой команде).</div>` : ''}
+      ${(f.postponed && !getClientLineupLockInfo(f).locked) ? `<div style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12.5px">📅 <b>Матч перенесён:</b> оба состава ещё не были поданы, поэтому их можно подать по обычному правилу${noRestrictions ? ' (на матч сняты ограничения)' : ' (не позднее чем за 10 минут до начала)'}. После подачи изменить составы на перенесённый матч будет нельзя.</div>` : ''}
       <div style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;font-size:12.5px">⏱ <b>Формат спарринга:</b> ${e(matchFmt.label)} · 🔄 <b>Замены:</b> ${e(subRules.label)} · ⚖️ <b>При ничьей:</b> ${e(tbRule.shortLabel)} · 📺 <b>VAR:</b> ${e(varRule.shortLabel)}${(f.friendlyConditions || f.note) ? ` · <span class="muted">${e(f.friendlyConditions || f.note)}</span>` : ''}</div>
       <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
         <div id="intra_summary_bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"></div>
@@ -13897,16 +13953,31 @@ function intraLineupForm(box, f, c, withT, app) {
       </div>
     </div>`;
 
-  const isIntraLocked = () => getClientLineupLockInfo(f).locked;
+  const getIntraLockState = () => getClientLineupLockInfo(f);
+  const isIntraLocked = () => getIntraLockState().locked;
+  const getIntraLockToast = () => (getIntraLockState().reason === 'postponed_submitted'
+    ? 'Матч перенесён — составы уже были поданы, поэтому менять их больше нельзя'
+    : 'До начала матча осталось менее 10 минут — вносить правки в составы и тактику уже нельзя');
   const applyIntraLockUi = () => {
-    const locked = isIntraLocked();
+    const lockState = getIntraLockState();
+    const locked = lockState.locked;
+    const isPostponedLock = lockState.reason === 'postponed_submitted';
     const notice = box.querySelector('#intra_lock_notice');
-    if (notice) notice.style.display = locked ? '' : 'none';
+    if (notice) {
+      notice.style.display = locked ? '' : 'none';
+      notice.textContent = isPostponedLock
+        ? '🔒 Матч перенесён — составы уже были поданы, поэтому менять их больше нельзя (доступен только просмотр).'
+        : '🔒 До начала матча осталось менее 10 минут — вносить правки в составы и тактику уже нельзя (доступен только просмотр).';
+    }
     const note = box.querySelector('#intra_deadline_note');
     if (note) {
       note.textContent = locked
-        ? '🔒 До начала матча осталось менее 10 минут — вносить правки в составы и тактику уже нельзя.'
-        : 'Составы и тактику можно менять не позднее чем за 10 минут до начала матча.';
+        ? (isPostponedLock
+            ? '🔒 Матч перенесён — составы уже поданы, правки больше недоступны.'
+            : '🔒 До начала матча осталось менее 10 минут — вносить правки в составы и тактику уже нельзя.')
+        : (f.postponed && !noRestrictions
+            ? 'Матч перенесён: составы можно подать не позднее чем за 10 минут до начала (после подачи изменить их будет нельзя).'
+            : 'Составы и тактику можно менять не позднее чем за 10 минут до начала матча.');
       note.style.color = locked ? '#991b1b' : '';
     }
     if (!locked) return;
@@ -13939,7 +14010,7 @@ function intraLineupForm(box, f, c, withT, app) {
     }
     box.querySelector('#intra_err_hint').textContent = errs.length ? '⚠ ' + errs.join(' · ') : '';
     const saveBtn = box.querySelector('#intra_save_btn');
-    if (saveBtn) saveBtn.disabled = errs.length > 0;
+    if (saveBtn) saveBtn.disabled = isIntraLocked() || errs.length > 0;
   };
 
   const renderPool = () => {
@@ -14272,7 +14343,7 @@ function intraLineupForm(box, f, c, withT, app) {
   box.querySelector('#intra_save_btn')?.addEventListener('click', async () => {
     if (isIntraLocked()) {
       applyIntraLockUi();
-      return toast('До начала матча осталось менее 10 минут — вносить правки в составы и тактику уже нельзя', 1);
+      return toast(getIntraLockToast(), 1);
     }
     const buildPayload = (sKey) => {
       const { sPids, bPids } = getSidePids(sKey);

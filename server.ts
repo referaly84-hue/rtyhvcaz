@@ -22222,7 +22222,17 @@ function realAt(f) {
   return Number.isFinite(dt.getTime()) ? dt : /* @__PURE__ */ new Date("2026-11-07T12:00:00+03:00");
 }
 const LINEUP_LOCK_BEFORE_MS = 10 * 60 * 1000;
-function getFixtureLineupLockInfo(f: any, nowMs = Date.now()) {
+function isTeamLineupSubmittedForFixture(f: any, tid?: string, side?: string) {
+  if (!f || !tid) return false;
+  if (isIntraSquad(f)) {
+    if (side === "home" || side === "away") {
+      return !!db.lineups?.[lineupKey(f, tid, side)];
+    }
+    return !!(db.lineups?.[lineupKey(f, tid, "home")] && db.lineups?.[lineupKey(f, tid, "away")]);
+  }
+  return !!db.lineups?.[f.id + ":" + tid];
+}
+function getFixtureLineupLockInfo(f: any, nowMs = Date.now(), tid?: string, side?: string) {
   if (!f || f.status !== "scheduled") {
     const kMs = f ? realAt(f).getTime() : NaN;
     const kickoffAt = Number.isFinite(kMs) ? kMs : null;
@@ -22234,18 +22244,19 @@ function getFixtureLineupLockInfo(f: any, nowMs = Date.now()) {
     return { kickoffAt: Number.isFinite(kMs) ? kMs : null, lockAt: null as number | null, locked: false, reason: null, remainingMs: Infinity };
   }
   const hasExplicitDate = /^\d{4}-\d{2}-\d{2}$/.test(String(f.realDate || "").trim());
-  if (!hasExplicitDate) {
+  const rawKickoffMs = hasExplicitDate ? realAt(f).getTime() : NaN;
+  const kickoffAt = Number.isFinite(rawKickoffMs) ? rawKickoffMs : null;
+  const lockAt = kickoffAt !== null ? kickoffAt - LINEUP_LOCK_BEFORE_MS : null;
+  if (f.postponed && tid && isTeamLineupSubmittedForFixture(f, tid, side)) {
+    return { kickoffAt, lockAt, locked: true, reason: "postponed_submitted" as const, remainingMs: 0 };
+  }
+  if (!hasExplicitDate || kickoffAt === null || lockAt === null) {
     return { kickoffAt: null as number | null, lockAt: null as number | null, locked: false, reason: null, remainingMs: Infinity };
   }
-  const kickoffMs = realAt(f).getTime();
-  if (!Number.isFinite(kickoffMs)) {
-    return { kickoffAt: null as number | null, lockAt: null as number | null, locked: false, reason: null, remainingMs: Infinity };
-  }
-  const lockAt = kickoffMs - LINEUP_LOCK_BEFORE_MS;
   const remainingMs = Math.max(0, lockAt - nowMs);
   const locked = nowMs >= lockAt;
   return {
-    kickoffAt: kickoffMs,
+    kickoffAt,
     lockAt,
     locked,
     reason: locked ? ("time" as const) : null,
@@ -23559,6 +23570,8 @@ var pubFx = (f, compact = false) => {
     realStartAt: realAt(f).getTime(),
     lineupLockAt: lockInfo.lockAt,
     lineupLocked: lockInfo.locked,
+    lineupLockReason: lockInfo.reason,
+    postponed: !!f.postponed,
     noRestrictions: !!f.noRestrictions,
     home: f.home,
     away: f.away,
@@ -23668,7 +23681,7 @@ function getClubMatchLocksForState(req: any) {
   return (db.fixtures || [])
     .filter((f: any) => (!f.season || f.season === curS) && f.status === "scheduled" && (f.home === tid || f.away === tid))
     .map((f: any) => {
-      const lineupLock = getFixtureLineupLockInfo(f, now);
+      const lineupLock = getFixtureLineupLockInfo(f, now, tid);
       if (lineupLock.kickoffAt === null || lineupLock.lockAt === null) return null;
       if (now > lineupLock.kickoffAt + 60 * 1000) return null;
       const geo = isAwayOrTravelFixture(logCtx, f, tid);
@@ -23686,10 +23699,13 @@ function getClubMatchLocksForState(req: any) {
         oppName,
         home: f.home === tid,
         intraSquad: intra,
+        postponed: !!f.postponed,
         realDate: f.realDate,
         realTime: f.realTime || f.time || "12:00",
         kickoffAt: lineupLock.kickoffAt,
-        lineupLockAt: lineupLock.lockAt,
+        lineupLockAt: lineupLock.reason === "postponed_submitted" ? null : lineupLock.lockAt,
+        lineupLocked: lineupLock.locked,
+        lineupLockReason: lineupLock.reason,
         logisticsLockAt: logLock?.lockAt ?? null,
         needsTravel: !!geo.needsTravel,
         lineupSubmitted,
@@ -26861,6 +26877,13 @@ app.get("/api/club", needClub, (req, res) => {
       };
     });
     const extraRosterPlayers = (intra || unrestricted) ? ro.filter((p) => !regSet.has(p.id)).map((p) => mapClubPlayer(p, f.comp, f.date)) : void 0;
+    const clubLockInfo = getFixtureLineupLockInfo(f, Date.now(), req.tid);
+    const lockOverrides = {
+      lineupLockAt: clubLockInfo.lockAt,
+      lineupLocked: clubLockInfo.locked,
+      lineupLockReason: clubLockInfo.reason,
+      postponed: !!f.postponed
+    };
     if (intra) {
       const homeLineup = db.lineups[lineupKey(f, req.tid, "home")] || null;
       const awayLineup = db.lineups[lineupKey(f, req.tid, "away")] || null;
@@ -26872,6 +26895,7 @@ app.get("/api/club", needClub, (req, res) => {
       }
       return {
         ...pubFx(f),
+        ...lockOverrides,
         intraSquad: true,
         homeLabel: f.homeLabel || "Основа",
         awayLabel: f.awayLabel || "Запас",
@@ -26892,6 +26916,7 @@ app.get("/api/club", needClub, (req, res) => {
     }
     return {
       ...pubFx(f),
+      ...lockOverrides,
       lineup: db.lineups[f.id + ":" + req.tid] || null,
       auto: getLineup(f, req.tid),
       ...(extraRosterPlayers ? { extraRosterPlayers } : {}),
@@ -28836,8 +28861,15 @@ app.post("/api/club/lineup", needClub, (req, res) => {
   const f = fx(req.body.fid);
   if (!f || f.home !== req.tid && f.away !== req.tid) return fail(res, "\u042D\u0442\u043E \u043D\u0435 \u043C\u0430\u0442\u0447 \u0432\u0430\u0448\u0435\u0433\u043E \u043A\u043B\u0443\u0431\u0430");
   if (f.status !== "scheduled") return fail(res, "\u041C\u0430\u0442\u0447 \u0443\u0436\u0435 \u043D\u0430\u0447\u0430\u043B\u0441\u044F \u2014 \u0441\u043E\u0441\u0442\u0430\u0432 \u0437\u0430\u043A\u0440\u044B\u0442");
-  if (getFixtureLineupLockInfo(f).locked) {
-    return fail(res, "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя");
+  const lineupSide = isIntraSquad(f) && !req.body.both ? (req.body.side === "away" ? "away" : "home") : undefined;
+  const lockInfo = getFixtureLineupLockInfo(f, Date.now(), req.tid, lineupSide);
+  if (lockInfo.locked) {
+    return fail(
+      res,
+      lockInfo.reason === "postponed_submitted"
+        ? "Матч перенесён — состав уже был подан, поэтому менять его больше нельзя"
+        : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя"
+    );
   }
   const unrestricted = !!f.noRestrictions;
   const subRules = resolveMatchSubRules(f);
@@ -29032,7 +29064,7 @@ app.post("/api/club/roles", needClub, (req, res) => {
   db.tactics[req.tid] = { ...cur, roles, at: Date.now() };
   for (const f of db.fixtures || []) {
     if (f.status === "scheduled" && !isIntraSquad(f) && (f.home === req.tid || f.away === req.tid)) {
-      if (getFixtureLineupLockInfo(f).locked) continue;
+      if (getFixtureLineupLockInfo(f, Date.now(), req.tid).locked) continue;
       const k = f.id + ":" + req.tid;
       if (db.lineups[k]) {
         const extraIds = f.noRestrictions ? intraSquadClubPlayers(req.tid, f).map((p) => p.id) : [];
@@ -29049,11 +29081,13 @@ app.post("/api/club/tactics/clear-tactics", needClub, (req, res) => {
   const f = req.body?.fid ? fx(req.body.fid) : null;
   if (req.body?.fid) {
     if (!f || (f.home !== req.tid && f.away !== req.tid)) return fail(res, "Это не матч вашего клуба");
-    const lockInfo = getFixtureLineupLockInfo(f, now);
+    const lockInfo = getFixtureLineupLockInfo(f, now, req.tid, req.body?.side);
     if (lockInfo.locked) {
-      return fail(res, f.status !== "scheduled"
+      return fail(res, lockInfo.reason === "status"
         ? "Матч уже начался — тактика закрыта"
-        : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя");
+        : (lockInfo.reason === "postponed_submitted"
+          ? "Матч перенесён — состав уже был подан, поэтому менять его больше нельзя"
+          : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя"));
     }
   }
   if (!f && db.tactics[req.tid]) {
@@ -29075,11 +29109,13 @@ app.post("/api/club/tactics/clear-speech", needClub, (req, res) => {
   const f = req.body?.fid ? fx(req.body.fid) : null;
   if (req.body?.fid) {
     if (!f || (f.home !== req.tid && f.away !== req.tid)) return fail(res, "Это не матч вашего клуба");
-    const lockInfo = getFixtureLineupLockInfo(f, now);
+    const lockInfo = getFixtureLineupLockInfo(f, now, req.tid, req.body?.side);
     if (lockInfo.locked) {
-      return fail(res, f.status !== "scheduled"
+      return fail(res, lockInfo.reason === "status"
         ? "Матч уже начался — тактика закрыта"
-        : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя");
+        : (lockInfo.reason === "postponed_submitted"
+          ? "Матч перенесён — состав уже был подан, поэтому менять его больше нельзя"
+          : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя"));
     }
   }
   if (!f && db.tactics[req.tid]) {
@@ -29101,11 +29137,13 @@ app.post("/api/club/tactics/clear-training", needClub, (req, res) => {
   const f = req.body?.fid ? fx(req.body.fid) : null;
   if (req.body?.fid) {
     if (!f || (f.home !== req.tid && f.away !== req.tid)) return fail(res, "Это не матч вашего клуба");
-    const lockInfo = getFixtureLineupLockInfo(f, now);
+    const lockInfo = getFixtureLineupLockInfo(f, now, req.tid, req.body?.side);
     if (lockInfo.locked) {
-      return fail(res, f.status !== "scheduled"
+      return fail(res, lockInfo.reason === "status"
         ? "Матч уже начался — тактика закрыта"
-        : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя");
+        : (lockInfo.reason === "postponed_submitted"
+          ? "Матч перенесён — состав уже был подан, поэтому менять его больше нельзя"
+          : "До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя"));
     }
   }
   if (!f && db.tactics[req.tid]) {
@@ -31189,7 +31227,12 @@ app.post("/api/admin/fixture", admin, (req, res) => {
       }
     }
   }
+  const prevGameDate = String(f.gameDate || f.date || "").trim();
+  const prevEffectiveRealDate = String(f.realDate || f.date || "").trim();
+  const prevEffectiveRealTime = String(f.realTime || f.time || "").trim();
+  let gameDateChanged = false;
   if (/^\d{4}-\d{2}-\d{2}$/.test(gDate)) {
+    if (prevGameDate && prevGameDate !== gDate) gameDateChanged = true;
     f.gameDate = gDate;
     f.date = gDate;
   }
@@ -31200,15 +31243,28 @@ app.post("/api/admin/fixture", admin, (req, res) => {
     f.time = gTime;
   }
   let realSchedChanged = false;
+  let realScheduleMoved = false;
   if (/^\d{4}-\d{2}-\d{2}$/.test(rDate)) {
     if (f.realDate !== rDate) realSchedChanged = true;
+    if (prevEffectiveRealDate && prevEffectiveRealDate !== rDate) realScheduleMoved = true;
     f.realDate = rDate;
   }
   let rTime = String(req.body.realTime || "").trim();
   if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(rTime)) {
     if (/^\d:/.test(rTime)) rTime = "0" + rTime;
     if (f.realTime !== rTime) realSchedChanged = true;
+    if (prevEffectiveRealTime && prevEffectiveRealTime.slice(0, 5) !== rTime.slice(0, 5)) realScheduleMoved = true;
     f.realTime = rTime;
+  }
+  if (f.status !== "done" && (realScheduleMoved || gameDateChanged)) {
+    f.postponed = true;
+    f.postponedAt = Date.now();
+    if (!f.origRealDate) f.origRealDate = prevEffectiveRealDate;
+    if (!f.origRealTime) f.origRealTime = prevEffectiveRealTime;
+    if (!f.origGameDate) f.origGameDate = prevGameDate;
+  }
+  if (req.body.postponed !== void 0) {
+    f.postponed = !!req.body.postponed;
   }
   if (realSchedChanged) {
     f.noAuto = false;
@@ -31412,7 +31468,14 @@ app.post("/api/admin/round/real-date", admin, (req, res) => {
     const prevDate = f.realDate || f.date;
     if (!f.realTime && f.time) f.realTime = f.time;
     f.realDate = rDate;
-    if (prevDate !== rDate) changed++;
+    if (prevDate !== rDate) {
+      changed++;
+      if (f.status !== "done") {
+        f.postponed = true;
+        f.postponedAt = Date.now();
+        if (!f.origRealDate) f.origRealDate = prevDate;
+      }
+    }
     f.noAuto = false;
     f.err = "";
     f.autoRetries = 0;
