@@ -36623,11 +36623,12 @@ function getMatchTvCtx(): MatchTvShowContext {
 matchTvCtrl = createMatchTvController(getMatchTvCtx());
 matchTvCtrl.registerRoutes(app);
 async function startServer() {
-  const isProd = process.env.NODE_ENV === "production";
   const distDir = path3.join(__dirname, "dist");
   const distIndex = path3.join(distDir, "index.html");
   const publicDir = path3.join(__dirname, "public");
   const publicIndex = path3.join(publicDir, "index.html");
+  const isBuiltServer = /(?:^|[\\/])server\.js$/i.test(String(process.argv[1] || ""));
+  const isProd = process.env.NODE_ENV === "production" || (isBuiltServer && fs3.existsSync(distIndex));
 
   const publicAssetsAiDir = path3.join(publicDir, "assets", "aistudio");
   const distAssetsAiDir = path3.join(distDir, "assets", "aistudio");
@@ -36698,8 +36699,13 @@ async function startServer() {
   } else {
     try {
       const { createServer: createViteServer } = await import("vite");
+      const enableHmr = process.env.ENABLE_HMR === "true" && process.env.DISABLE_HMR !== "true";
       const vite = await createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          hmr: enableHmr ? true : false,
+          ...(process.env.DISABLE_HMR === "true" ? { watch: null } : {}),
+        },
         appType: "spa"
       });
       app.use(vite.middlewares);
