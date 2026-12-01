@@ -8378,6 +8378,8 @@ function seed() {
       breakSec: 20,
       chunks: 2,
       auto: true,
+      aiLeadSec: 240,
+      maxAiCalls: 12,
       techDefeat: true,
       techDefeatComps: ["rpl", "supercup", "cup_rpl", "cup_regions", "playoff", "fnl", "2la_gold", "2la_silver", "2lb_1", "2lb_2", "2lb_3", "2lb_4", "media", "media_div2", "media_cup"],
       squadMax: 28,
@@ -9925,6 +9927,15 @@ function load() {
   if (!db.settings.ownerSplitTechMigrated) {
     db.settings.techDefeat = true;
     db.settings.ownerSplitTechMigrated = true;
+  }
+  if (!db.settings.aiLead240Migrated) {
+    if (db.settings.aiLeadSec === void 0 || db.settings.aiLeadSec === 60 || db.settings.aiLeadSec === 90) {
+      db.settings.aiLeadSec = 240;
+    }
+    if (!db.settings.maxAiCalls || Number(db.settings.maxAiCalls) < 12) {
+      db.settings.maxAiCalls = 12;
+    }
+    db.settings.aiLead240Migrated = true;
   }
   db.settings.chunks = 2;
   for (const k of ["comps", "teams", "players", "fixtures", "derbies", "transfers", "llmlog", "tournaments", "transferRequests", "budgetHistory", "clubNotifications", "clubWatchlist", "clubCoachWatchlist", "staffOffers", "coachRequests", "staffRoles"]) {
@@ -12590,12 +12601,15 @@ function httpErr(status, body) {
   let msg = `HTTP ${status}: ${cleanMsg.slice(0, 220)}`;
   if (status === 401) {
     msg = `HTTP 401: Недействительный API-ключ или истёк токен. Проверьте ключ в Settings > Secrets или в настройках администратора.`;
+  } else if (status === 402) {
+    msg = `HTTP 402: Необходима подписка или пополнение баланса для этого API-ключа (${cleanMsg.slice(0, 160)}).`;
   } else if (status === 403) {
     msg = `HTTP 403: Доступ запрещён (${cleanMsg.slice(0, 180)}). Проверьте API-ключ.`;
   }
   const authInvalid = status === 401 || status === 403;
+  const billingInvalid = status === 402;
   const leaked = /reported\s+as\s+leaked|key\s+was\s+leaked|\bleaked\b/i.test(cleanMsg);
-  return Object.assign(new Error(msg), { status, body, authInvalid, leaked, daily: /PerDay|per day|daily/i.test(raw) });
+  return Object.assign(new Error(msg), { status, body, authInvalid, billingInvalid, leaked, daily: /PerDay|per day|daily/i.test(raw) });
 }
 function extractReadableGeminiMessage(rawInput: any): string {
   let cur = String(rawInput || "").trim();
@@ -12872,7 +12886,10 @@ function recordAiKeyAttempt(key: string, model: string, info: { ok: boolean; ms:
   persistAiUsageToSettings();
 }
 async function callProv(p, sys, user, o) {
-  const timeoutMs = o.timeoutMs || (o.max >= 16e3 ? 15e4 : o.max >= 4e3 ? 6e4 : 3e4);
+  const defaultTimeoutMs = p.n === "gemini" && workerBase()
+    ? (o.max >= 16e3 ? 95e3 : o.max >= 4e3 ? 6e4 : 3e4)
+    : (o.max >= 16e3 ? 18e4 : o.max >= 4e3 ? 6e4 : 3e4);
+  const timeoutMs = o.timeoutMs || defaultTimeoutMs;
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     if (p.n === "gemini") {
@@ -13069,9 +13086,9 @@ var modelErrorStreak = /* @__PURE__ */ new Map<string, { streak: number; lastFai
 var stickyFallbackModel: { model: string; until: number; replacedModel: string } | null = null;
 var geminiRoundRobinIndex = 0;
 var mistralRoundRobinIndex = 0;
-const GEMINI_CIRCUIT_WINDOW_MS = 5 * 60 * 1000;
-const MISTRAL_FALLBACK_WINDOW_MS = 15 * 60 * 1000;
-const MISTRAL_CIRCUIT_WINDOW_MS = 5 * 60 * 1000;
+const GEMINI_CIRCUIT_WINDOW_MS = 90 * 1000;
+const MISTRAL_FALLBACK_WINDOW_MS = 10 * 60 * 1000;
+const MISTRAL_CIRCUIT_WINDOW_MS = 90 * 1000;
 var geminiFailStreak = 0;
 var geminiLastFailAt = 0;
 var mistralPrimaryFailStreak = 0;
@@ -13081,7 +13098,7 @@ var mistralFallbackFailStreak = 0;
 var mistralFallbackLastFailAt = 0;
 var mistralSkipUntil = 0;
 function isGeminiCircuitOpen(now = Date.now()): boolean {
-  if (geminiFailStreak >= 3 && (now - geminiLastFailAt < GEMINI_CIRCUIT_WINDOW_MS)) {
+  if (geminiFailStreak >= 5 && (now - geminiLastFailAt < GEMINI_CIRCUIT_WINDOW_MS)) {
     return true;
   }
   if (geminiFailStreak > 0 && (now - geminiLastFailAt >= GEMINI_CIRCUIT_WINDOW_MS)) {
@@ -13211,7 +13228,8 @@ var coolKey = (p, e, modelOverride?: string) => {
   const now = Date.now();
   const model = modelOverride || (p?.n === "gemini" ? (p.model || getGeminiModel()) : (p?.model || ""));
   const isLeaked = !!(e.leaked || /reported\s+as\s+leaked|key\s+was\s+leaked|\bleaked\b/i.test(String(e.message || "")));
-  const isAuth = !!(e.authInvalid || isLeaked || e.status === 401 || e.status === 403);
+  const isBilling = !!(e.billingInvalid || e.status === 402);
+  const isAuth = !!(e.authInvalid || isLeaked || isBilling || e.status === 401 || e.status === 403);
   let streak = 1;
   if (model && !isAuth) {
     const prev = modelErrorStreak.get(model);
@@ -13227,24 +13245,30 @@ var coolKey = (p, e, modelOverride?: string) => {
       stickyFallbackModel = null;
     }
   }
-  const transientMs = streak >= 3 ? 10 * 6e4 : streak === 2 ? 3 * 6e4 : 6e4;
-  const ms = isAuth
-    ? 10 * 6e4
-    : e.status === 404
-      ? 60 * 6e4
-      : e.daily
-        ? 4 * 60 * 6e4
-        : e.status === 429
-          ? (e.retryAfterMs || (streak >= 2 ? 18e4 : 9e4))
-          : e.status >= 500 || e.name === "AbortError" || e.networkError
-            ? transientMs
-            : 45e3;
+  const transientMs = streak >= 3 ? 3 * 6e4 : streak === 2 ? 45e3 : 20e3;
+  const rateLimitMs = p?.n === "mistral"
+    ? (e.retryAfterMs || (streak >= 2 ? 25e3 : 10e3))
+    : (e.retryAfterMs || (streak >= 2 ? 12e4 : 6e4));
+  const ms = isBilling
+    ? 60 * 6e4
+    : isAuth
+      ? 30 * 6e4
+      : e.status === 404
+        ? 60 * 6e4
+        : e.daily
+          ? 4 * 60 * 6e4
+          : e.status === 429
+            ? rateLimitMs
+            : e.status >= 500 || e.name === "AbortError" || e.networkError
+              ? transientMs
+              : 30e3;
   const ck = isAuth ? coolKeyId(p.key, "__AUTH__") : coolKeyId(p.key, model);
   keyCooldown.set(ck, {
     until: now + ms,
     status: e.status || 0,
     daily: !!e.daily,
     authInvalid: isAuth,
+    billingInvalid: isBilling,
     leaked: isLeaked,
     notFound: e.status === 404,
     model,
@@ -13402,10 +13426,16 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
   };
 
   let last: any = null;
+  let bestTransientErr: any = null;
   let hadAnyAttempt = false;
+  const isHardKeyBlockErr = (er: any) => !!(er && (er.authInvalid || er.billingInvalid || er.leaked || er.status === 401 || er.status === 402 || er.status === 403 || er.status === 404));
+  const trackErr = (er: any) => {
+    last = er;
+    if (er && !isHardKeyBlockErr(er)) bestTransientErr = er;
+  };
   const cooledFallback: Array<{ p: any; model: string; grounded: boolean; until: number }> = [];
 
-  // ───────── ЭТАП 1: GEMINI (проверка моделей цепочки до 3 ошибок по ключам → затем Mistral) ─────────
+  // ───────── ЭТАП 1: GEMINI (проверка моделей цепочки → затем Mistral) ─────────
   if (gProvs.length && !isGeminiCircuitOpen(now)) {
     for (const modelCandidate of modelChain) {
       for (const p of gProvs) {
@@ -13417,10 +13447,11 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
     }
 
     let geminiErrorsInCall = 0;
+    const maxGeminiErrors = Math.min(6, Math.max(4, gProvs.length + 2));
     let modelIdx = 0;
     let sameModelErrs = 0;
     let keyCursor = 0;
-    while (geminiErrorsInCall < 3 && !isGeminiCircuitOpen(Date.now()) && modelIdx < modelChain.length) {
+    while (geminiErrorsInCall < maxGeminiErrors && !isGeminiCircuitOpen(Date.now()) && modelIdx < modelChain.length) {
       const modelCandidate = modelChain[modelIdx];
       let picked: any = null;
       for (let step = 0; step < gProvs.length; step++) {
@@ -13448,19 +13479,19 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
         errObj = res2.err;
       }
 
-      last = errObj;
+      trackErr(errObj);
       geminiErrorsInCall++;
       sameModelErrs++;
-      recordGeminiFailure();
+      if (!errObj.badJson) recordGeminiFailure();
       if (errObj.authInvalid || errObj.status === 401 || errObj.status === 403 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
         coolKey(picked, errObj, modelCandidate);
       }
-      if (sameModelErrs >= 2) {
+      if (sameModelErrs >= (gProvs.length > 1 ? 2 : 1)) {
         modelIdx++;
         sameModelErrs = 0;
       }
-      if (geminiErrorsInCall < 3 && !isGeminiCircuitOpen(Date.now())) {
-        await sleep(errObj.badJson ? 80 : 120);
+      if (geminiErrorsInCall < maxGeminiErrors && !isGeminiCircuitOpen(Date.now())) {
+        await sleep(errObj.badJson ? 80 : 180);
       }
     }
   }
@@ -13481,22 +13512,27 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
       if (res.ok) return res.text;
 
       const errObj = res.err;
-      last = errObj;
-      errorsOnModel++;
-      recordMistralOutcome(targetModel, false);
+      trackErr(errObj);
 
-      const isAuth = !!(errObj.authInvalid || errObj.status === 401 || errObj.status === 403);
-      if (isAuth) {
+      const isAuthOrBilling = !!(errObj.authInvalid || errObj.billingInvalid || errObj.status === 401 || errObj.status === 402 || errObj.status === 403);
+      if (isAuthOrBilling) {
         coolKey(p, errObj, targetModel);
-        continue;
-      }
-      if (errorsOnModel >= maxFailures || (targetModel === (HARDCODED.mistralModel || DEFAULT_MISTRAL_PRIMARY_MODEL) && isMistralUsingFallback(Date.now())) || mistralSkipUntil > Date.now()) {
-        if (errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
-          coolKey(p, errObj, targetModel);
-        }
+        const hasOtherAvail = mProvs.some((cand) => !getCooldownEntry(cand.key, "__AUTH__", Date.now()) && !getCooldownEntry(cand.key, targetModel, Date.now()));
+        if (hasOtherAvail) continue;
+        errorsOnModel++;
+        recordMistralOutcome(targetModel, false);
         break;
       }
-      await sleep(errObj.badJson ? 80 : 150);
+
+      errorsOnModel++;
+      recordMistralOutcome(targetModel, false);
+      if (errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
+        coolKey(p, errObj, targetModel);
+      }
+      if (errorsOnModel >= maxFailures || (targetModel === (HARDCODED.mistralModel || DEFAULT_MISTRAL_PRIMARY_MODEL) && isMistralUsingFallback(Date.now())) || mistralSkipUntil > Date.now()) {
+        break;
+      }
+      await sleep(errObj.status === 429 ? 1300 : (errObj.badJson ? 80 : 250));
     }
     return null;
   };
@@ -13524,8 +13560,8 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
     if (res.ok) return res.text;
 
     const errObj = res.err;
-    last = errObj;
-    if (errObj.authInvalid || errObj.status === 401 || errObj.status === 403 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
+    trackErr(errObj);
+    if (errObj.authInvalid || errObj.billingInvalid || errObj.status === 401 || errObj.status === 402 || errObj.status === 403 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
       coolKey(p, errObj, p.model);
     }
     await sleep(errObj.badJson ? 80 : 120);
@@ -13538,9 +13574,9 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
     hadAnyAttempt = true;
     const res = await runProviderAttempt(cf.p, cf.model, cf.grounded);
     if (res.ok) return res.text;
-    last = res.err;
-    if (last.authInvalid || last.status === 401 || last.status === 403 || last.status === 429 || last.status === 404 || last.status >= 500 || last.name === "AbortError" || last.networkError) {
-      coolKey(cf.p, last, cf.model);
+    trackErr(res.err);
+    if (res.err.authInvalid || res.err.billingInvalid || res.err.status === 401 || res.err.status === 402 || res.err.status === 403 || res.err.status === 429 || res.err.status === 404 || res.err.status >= 500 || res.err.name === "AbortError" || res.err.networkError) {
+      coolKey(cf.p, res.err, cf.model);
     }
   }
 
@@ -13551,11 +13587,15 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
       ...mProvs.map((p) => getCooldownEntry(p.key, getEffectiveMistralModel(now), now)),
       ...oProvs.map((p) => getCooldownEntry(p.key, p.model, now))
     ].filter(Boolean);
-    const hasQuotaCooldown = activeCooldowns.some((kc: any) => kc?.daily || kc?.status === 429);
-    const hasAuthCooldown = activeCooldowns.some((kc: any) => kc?.authInvalid);
+    const hasDailyCooldown = activeCooldowns.some((kc: any) => kc?.daily);
+    const hasRateOrTransientCooldown = activeCooldowns.some((kc: any) => !kc?.authInvalid && !kc?.billingInvalid && !kc?.notFound && (kc?.status === 429 || kc?.status >= 500 || kc?.status === 408 || kc?.status === 524 || kc?.status === 0));
+    const hasAuthCooldown = activeCooldowns.some((kc: any) => kc?.authInvalid || kc?.billingInvalid);
     const hasLeakedCooldown = activeCooldowns.some((kc: any) => kc?.leaked);
     const hasNotFoundCooldown = activeCooldowns.some((kc: any) => kc?.notFound);
-    if (!hasQuotaCooldown && hasAuthCooldown) {
+    const soonestUntil = activeCooldowns.reduce((mn: number, kc: any) => Math.min(mn, getCooldownUntil(kc) || Infinity), Infinity);
+    const retryAfterMs = Number.isFinite(soonestUntil) ? Math.max(15e3, Math.min(90e3, soonestUntil - now + 2e3)) : 25e3;
+
+    if (areAllProvidersAuthBlocked(now) || (!hasDailyCooldown && !hasRateOrTransientCooldown && hasAuthCooldown)) {
       if (hasLeakedCooldown) {
         throw Object.assign(
           new Error("API-ключ Gemini заблокирован Google как скомпрометированный (403 PERMISSION_DENIED: reported as leaked). Замените GEMINI_API_KEY в Settings > Secrets или в настройках администратора."),
@@ -13563,24 +13603,31 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
         );
       }
       throw Object.assign(
-        new Error("Все доступные API-ключи ИИ отклонены (401/403 PERMISSION_DENIED). Проверьте ключи в secrets.json или в настройках администратора."),
+        new Error("Все доступные API-ключи ИИ отклонены (401/402/403). Проверьте ключи в secrets.json или в настройках администратора."),
         { status: 403, authInvalid: true }
       );
     }
-    if (!hasQuotaCooldown && hasNotFoundCooldown) {
+    if (!hasDailyCooldown && !hasRateOrTransientCooldown && hasNotFoundCooldown) {
       throw Object.assign(
         new Error("Выбранная модель ИИ не найдена (404 NOT_FOUND). Выберите актуальную модель в настройках ИИ."),
         { status: 404 }
       );
     }
+    if (hasDailyCooldown && !hasRateOrTransientCooldown) {
+      throw Object.assign(
+        new Error("Дневная квота всех доступных моделей ИИ исчерпана (429 RESOURCE_EXHAUSTED). Повтор будет выполнен после восстановления лимита."),
+        { status: 429, daily: true, quotaExhausted: true, retryAfterMs }
+      );
+    }
     throw Object.assign(
-      new Error("Квота всех доступных моделей ИИ исчерпана (429 RESOURCE_EXHAUSTED). Подождите сброса лимита, переключите модель в настройках или используйте другой ключ."),
-      { status: 429, daily: true, quotaExhausted: true }
+      new Error("Все доступные ключи ИИ временно на паузе из-за лимита запросов (429) или перегрузки сервера — повторный запрос выполнится автоматически."),
+      { status: 429, temporaryCooldown: true, retryAfterMs, daily: false, quotaExhausted: false }
     );
   }
 
   cx.calls = Math.max(0, cx.calls - 1);
-  throw last || Object.assign(new Error("Все ключи ИИ недоступны или исчерпали лимит"), { status: 429, quotaExhausted: true });
+  const chosenErr = bestTransientErr || last;
+  throw chosenErr || Object.assign(new Error("Все ключи ИИ временно недоступны или исчерпали лимит"), { status: 429, temporaryCooldown: true, retryAfterMs: 25e3 });
 }
 function repairJsonCandidate(raw: string) {
   let out = "";
@@ -16887,7 +16934,7 @@ function splitAndSanitizeAttackEvents(out: any[], ctx: any, a: number, b: number
   return arr;
 }
 var CRITICAL_EVENT_TYPES = /* @__PURE__ */ new Set(["goal", "own_goal", "red", "penalty", "var"]);
-function normalizeEvents(raw, a, b, ctx, prev, minEv = 3, opts?: { strictLegionSub?: boolean }) {
+function normalizeEvents(raw, a, b, ctx, prev, minEv = 3, opts?: { strictLegionSub?: boolean; lenient?: boolean }) {
   if (!Array.isArray(raw) || raw.length < minEv) throw new Error("\u0441\u043B\u0438\u0448\u043A\u043E\u043C \u043C\u0430\u043B\u043E \u0441\u043E\u0431\u044B\u0442\u0438\u0439");
   const idx = indexNames(ctx), probs = [], fatalProbs: string[] = [], unknown = /* @__PURE__ */ new Set();
   const st = deriveState(prev, ctx);
@@ -16952,14 +16999,12 @@ function normalizeEvents(raw, a, b, ctx, prev, minEv = 3, opts?: { strictLegionS
           continue;
         }
       } else if (a !== 1) {
-        probs.push("\u043F\u0440\u0435\u043C\u0430\u0442\u0447 \u0434\u043E\u043F\u0443\u0441\u0442\u0438\u043C \u0442\u043E\u043B\u044C\u043A\u043E \u0432 \u043D\u0430\u0447\u0430\u043B\u0435 \u043C\u0430\u0442\u0447\u0430");
         continue;
       } else {
         min = clamp(min, -20, -1);
       }
     } else if (min < a - 1 || min > b + 10) {
       if (CRITICAL_EVENT_TYPES.has(type)) fatalProbs.push(`событие ${type} на минуте ${min} вне периода ${a}–${b}`);
-      probs.push(`\u043C\u0438\u043D\u0443\u0442\u0430 ${min} \u0432\u043D\u0435 \u043F\u0435\u0440\u0438\u043E\u0434\u0430 ${a}\u2013${b}`);
       continue;
     }
     const pids = [], names = [];
@@ -17036,6 +17081,7 @@ function normalizeEvents(raw, a, b, ctx, prev, minEv = 3, opts?: { strictLegionS
     }
     const actor = type === "sub" || type === "save" ? null : pids[0];
     if (actor && off.has(norm(ctx.names[actor])) && !["yellow", "red", "injury", "foul"].includes(type) && !NONACT_TYPES.has(type)) {
+      if (!CRITICAL_EVENT_TYPES.has(type)) continue;
       probs.push(`${ctx.names[actor]} \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u0435\u0442 \u043F\u043E\u0441\u043B\u0435 \u0443\u0445\u043E\u0434\u0430 \u0441 \u043F\u043E\u043B\u044F`);
     }
     const outDays = type === "injury" ? e.out_days !== void 0 ? isNaN(+e.out_days) ? 14 : clamp(Math.round(+e.out_days), 0, 240) : 14 : void 0;
@@ -17378,13 +17424,22 @@ function normalizeEvents(raw, a, b, ctx, prev, minEv = 3, opts?: { strictLegionS
       if (ev.min >= 0 && ["goal", "own_goal", "halftime", "fulltime"].includes(ev.type)) {
         if (ev.type === "fulltime" && /сери[яи]\s+пенальти|по\s+пенальти/i.test(ev.text)) continue;
         const scRe = /(?:сч[её]т[а-яё]*\s+|побед[а-яё]*[^.!?\n]{0,30}|ничь[а-яё]*[^.!?\n]{0,15}|вед[её]т[^.!?\n]{0,25}|уступа[а-яё]*[^.!?\n]{0,25}|при\s+сч[её]те\s+|—\s*|^\s*)(\d{1,2})\s*:\s*(\d{1,2})(?![:\d])/gi;
+        const foundScores: Array<{ full: string; x: number; y: number }> = [];
         let sm;
         while ((sm = scRe.exec(ev.text)) !== null) {
           const x = Number(sm[1]), y = Number(sm[2]);
-          const maxScoreChk = 15;
-          if (x <= maxScoreChk && y <= maxScoreChk && !((x === runH && y === runA) || (x === runA && y === runH))) {
-            fatalProbs.push(`в событии ${ev.min}' (${ev.type}) указан счёт ${x}:${y}, хотя по событиям goal/own_goal счёт ${runH}:${runA}`);
-            break;
+          if (x <= 15 && y <= 15) foundScores.push({ full: sm[0], x, y });
+        }
+        if (foundScores.length > 0) {
+          const hasExactCurrentScore = foundScores.some((s) => (s.x === runH && s.y === runA) || (s.x === runA && s.y === runH));
+          if (!hasExactCurrentScore) {
+            if (ev.type === "halftime" || ev.type === "fulltime" || opts?.lenient) {
+              const lastSc = foundScores[foundScores.length - 1];
+              ev.text = ev.text.replace(lastSc.full, lastSc.full.replace(/\d{1,2}\s*:\s*\d{1,2}/, `${runH}:${runA}`));
+            } else {
+              const badSc = foundScores[0];
+              fatalProbs.push(`в событии ${ev.min}' (${ev.type}) указан счёт ${badSc.x}:${badSc.y}, хотя по событиям goal/own_goal счёт ${runH}:${runA}`);
+            }
           }
         }
       }
@@ -17398,7 +17453,8 @@ function normalizeEvents(raw, a, b, ctx, prev, minEv = 3, opts?: { strictLegionS
   }
   if (unknown.size > 4) probs.push("\u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0435 \u0438\u0433\u0440\u043E\u043A\u0438 (\u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u0438\u0433\u0440\u043E\u043A\u043E\u0432 \u0438\u0437 \u0441\u043E\u0441\u0442\u0430\u0432\u043E\u0432): " + [...unknown].slice(0, 6).join(", "));
   if (fatalProbs.length > 0) throw new Error([...new Set(fatalProbs)].slice(0, 4).join("; "));
-  if (probs.length > 3) throw new Error([...new Set(probs)].slice(0, 6).join("; "));
+  const maxMinorProbs = out.length >= 15 ? 8 : 4;
+  if (probs.length > maxMinorProbs) throw new Error([...new Set(probs)].slice(0, 6).join("; "));
   if (!out.length && minEv > 0) throw new Error("\u043D\u0435\u0442 \u0432\u0430\u043B\u0438\u0434\u043D\u044B\u0445 \u0441\u043E\u0431\u044B\u0442\u0438\u0439");
   // Enforce realistic match-clock waiting time for ongoing VAR checks (slow & tense, especially complex checks)
   if (ctx?.supportsVar !== false && minEv > 0 && out.length > 1) {
@@ -18126,19 +18182,41 @@ async function genPeriod(a, b, ctx, prev, note, depth = 0, onAtomicSuccess?: (se
       const mf = ctx?.matchFormat || resolveMatchFormat({});
       const totalMin = mf.totalMinutes || 90;
       const breakMins: number[] = Array.isArray(mf.breakMinutes) ? mf.breakMinutes : [45];
-      if (r?._repaired && b - a >= 14 && depth < 2) {
-        const lastRawMin = rawEvents.reduce((mx, x) => {
-          const pm = parseEventMinSec(x || {});
-          return Number.isFinite(pm.min) && pm.min > mx ? pm.min : mx;
-        }, a - 1);
-        const isGoldenGoalDone = !!(ctx?.isExtraTimePhase && ctx?.extraTimeRule?.goldenGoal && rawEvents.some((x) => ["goal", "own_goal"].includes(normalizeEventType(x?.type))) && rawEvents.some((x) => normalizeEventType(x?.type) === "fulltime"));
-        const missingHt = !isGoldenGoalDone && breakMins.includes(b) && !rawEvents.some((x) => normalizeEventType(x?.type) === "halftime");
-        const missingFt = !isGoldenGoalDone && b >= totalMin && !rawEvents.some((x) => normalizeEventType(x?.type) === "fulltime");
-        if ((!isGoldenGoalDone && lastRawMin < b - 5) || missingHt || missingFt) {
-          throw new Error("ответ ИИ оборвался до завершения отрезка");
+      const isGoldenGoalDone = !!(ctx?.isExtraTimePhase && ctx?.extraTimeRule?.goldenGoal && rawEvents.some((x) => ["goal", "own_goal"].includes(normalizeEventType(x?.type))) && rawEvents.some((x) => normalizeEventType(x?.type) === "fulltime"));
+      const lastRawMin = rawEvents.reduce((mx, x) => {
+        const pm = parseEventMinSec(x || {});
+        return Number.isFinite(pm.min) && pm.min > mx ? pm.min : mx;
+      }, a - 1);
+      if (r?._repaired && b - a >= 14 && depth < 2 && !isGoldenGoalDone && lastRawMin < b - 4) {
+        const usableEnd = Math.max(a + 8, Math.min(b - 1, lastRawMin));
+        if (rawEvents.length >= 8 && lastRawMin >= a + 8) {
+          const evsPartial = normalizeEvents(rawEvents, a, usableEnd, ctx, prev, 3, { strictLegionSub: false, lenient: true });
+          const partialOut = { a, b: usableEnd, events: evsPartial, note: payload.stateAtEnd.momentum_note || note, fallback: false, energyReport: null, refereeReport: null };
+          if (onAtomicSuccess) await onAtomicSuccess(partialOut);
+          const tailSeg = await genPeriod(usableEnd + 1, b, ctx, prev.concat(evsPartial), partialOut.note, depth + 1, onAtomicSuccess, partInfo);
+          return {
+            a,
+            b,
+            events: evsPartial.concat(tailSeg.events),
+            note: tailSeg.note || partialOut.note,
+            fallback: !!tailSeg.fallback,
+            energyReport: tailSeg.energyReport || null,
+            refereeReport: tailSeg.refereeReport || null
+          };
+        }
+        throw new Error("ответ ИИ оборвался до завершения отрезка");
+      }
+      const evs = normalizeEvents(rawEvents, a, b, ctx, prev, 3, { strictLegionSub: false, lenient: attempt + 1 >= maxAttempts });
+      if (!isGoldenGoalDone) {
+        const [scH, scA] = rescore(prev.concat(evs));
+        const lastEvMin = evs.length ? Math.max(b, Number(evs[evs.length - 1].min) || b) : b;
+        if (breakMins.includes(b) && !evs.some((x) => x.type === "halftime")) {
+          evs.push({ min: Math.max(b, lastEvMin), sec: 59, team: "none", type: "halftime", players: [], pids: [], text: `Свисток на перерыв — ${scH}:${scA}.` });
+        }
+        if (b >= totalMin && !evs.some((x) => x.type === "fulltime")) {
+          evs.push({ min: Math.max(totalMin, lastEvMin), sec: 59, team: "none", type: "fulltime", players: [], pids: [], text: `${ctx?.isExtraTimePhase ? "Свисток об окончании дополнительного времени!" : "Финальный свисток!"} Итог: ${scH}:${scA}.` });
         }
       }
-      const evs = normalizeEvents(rawEvents, a, b, ctx, prev, 3, { strictLegionSub: attempt + 1 < maxAttempts });
       const chosenScenario = payload.stateAtEnd.chosen_scenario;
       const halftimeAdjustments = payload.stateAtEnd.halftime_adjustments;
       const digestItems = payload.stateAtEnd.halftime_digest;
@@ -18222,6 +18300,9 @@ async function genPeriod(a, b, ctx, prev, note, depth = 0, onAtomicSuccess?: (se
       issues = e.message;
       if (e.noLLM || e.capped || e.authInvalid || e.daily || e.quotaExhausted || e.status === 429 || e.status === 401 || e.status === 403 || e.status === 503) {
         throw e;
+      }
+      if (attempt + 1 < maxAttempts) {
+        await sleep(1500);
       }
     }
   }
@@ -19215,8 +19296,8 @@ async function runMatch(id, opts = {}) {
   saveNow(true);
   const mfForCap = resolveMatchFormat(f);
   const tbForCap = resolveMatchTieBreakerRule(f);
-  const baseCap = +db.settings.maxAiCalls || 6;
-  const minCapNeeded = mfForCap.periodsCount + (tbForCap.hasExtraTime ? tbForCap.extraPeriodsCount + 2 : 0) + 2;
+  const baseCap = +db.settings.maxAiCalls || 12;
+  const minCapNeeded = mfForCap.periodsCount + (tbForCap.hasExtraTime ? tbForCap.extraPeriodsCount + 2 : 0) + 4;
   const store = { ai: true, calls: 0, cap: Math.max(baseCap, minCapNeeded) };
   await aiCtx.run(store, async () => {
     const stillValid = () => {
@@ -19446,15 +19527,20 @@ async function runMatch(id, opts = {}) {
       if (!stillValid()) return;
       const rawErrStr = String(e?.message || e);
       const isLeaked = !!(e?.leaked || /reported\s+as\s+leaked|key\s+was\s+leaked|\bleaked\b/i.test(rawErrStr));
-      const isHardAuthOrDaily = !!(e?.daily || e?.quotaExhausted || e?.authInvalid || isLeaked || e?.status === 401 || e?.status === 403);
-      const isQuotaOrAuth = !!(isHardAuthOrDaily || e?.status === 429);
-      const errText = (e?.status === 429 || e?.daily || e?.quotaExhausted)
-        ? "Превышена квота ИИ (429 RESOURCE_EXHAUSTED). Подождите сброса лимита, смените модель или добавьте ключ в настройках."
-        : (e?.authInvalid || isLeaked || e?.status === 401 || e?.status === 403)
-          ? (isLeaked
-              ? "API-ключ Gemini заблокирован как скомпрометированный (403 PERMISSION_DENIED: leaked). Замените GEMINI_API_KEY в Settings > Secrets или в настройках администратора."
-              : "Ошибка API-ключа ИИ (401/403 PERMISSION_DENIED). Проверьте GEMINI_API_KEY в Settings > Secrets или в настройках администратора.")
-          : extractReadableGeminiMessage(rawErrStr);
+      const allProvidersBlockedNow = areAllProvidersAuthBlocked(Date.now());
+      const isTemporaryCooldown = !!e?.temporaryCooldown;
+      const isAuthErr = !!(e?.authInvalid || isLeaked || e?.status === 401 || e?.status === 403);
+      const isFatalAuth = allProvidersBlockedNow && !isTemporaryCooldown && (isAuthErr || e?.status === 402 || e?.billingInvalid);
+      const isQuotaOrAuth = !!(e?.daily || e?.quotaExhausted || e?.status === 429 || isAuthErr);
+      const errText = isTemporaryCooldown
+        ? "Временная пауза ключей ИИ (лимит запросов / перегрузка). Автоповтор запустится автоматически."
+        : (e?.status === 429 || e?.daily || e?.quotaExhausted)
+          ? "Превышена квота ИИ (429 RESOURCE_EXHAUSTED). Повторный запрос выполнится автоматически."
+          : isAuthErr
+            ? (isLeaked
+                ? "API-ключ заблокирован как скомпрометированный (403 PERMISSION_DENIED: leaked). Замените ключ в настройках."
+                : "Ошибка API-ключа ИИ (401/403). Проверьте ключи в secrets.json или в настройках администратора.")
+            : extractReadableGeminiMessage(rawErrStr);
       if (isQuotaOrAuth) {
         console.warn("матч не удалось сгенерировать:", errText);
       } else {
@@ -19468,11 +19554,17 @@ async function runMatch(id, opts = {}) {
       f.err = errText;
       if (!opts.manual) {
         f.autoRetries = (f.autoRetries || 0) + 1;
-        if (e.noLLM || isHardAuthOrDaily || f.autoRetries >= 3) {
+        if (e.noLLM || isFatalAuth) {
           f.noAuto = true;
           f.autoRetryAt = 0;
         } else {
-          f.autoRetryAt = Date.now() + f.autoRetries * 3e4;
+          f.noAuto = false;
+          const backoffMs = e?.retryAfterMs
+            ? clamp(Number(e.retryAfterMs), 12e3, 90e3)
+            : (e?.daily || e?.quotaExhausted)
+              ? 90e3
+              : Math.min(60e3, 15e3 * f.autoRetries);
+          f.autoRetryAt = Date.now() + backoffMs;
         }
       }
       saveNow(true);
@@ -29613,9 +29705,9 @@ function buildAdminAiStatusPayload() {
       hasWorkerSecret: !!HARDCODED.workerSecret
     },
     appConfig: {
-      maxAiCalls: Number(db.settings.maxAiCalls || 10),
+      maxAiCalls: Number(db.settings.maxAiCalls || 12),
       aiParallel: Number(db.settings.aiParallel || 2),
-      aiLeadSec: Number(db.settings.aiLeadSec ?? 90),
+      aiLeadSec: Number(db.settings.aiLeadSec ?? 240),
       chunks: 2,
       grounding: !!db.settings.grounding,
       auto: !!db.settings.auto,
@@ -31049,7 +31141,7 @@ app.post("/api/admin/players/portraits-stop", admin, (req, res) => {
   res.json({ ok: 1 });
 });
 app.get("/api/admin/ai-queue", admin, (req, res) => {
-  const now = Date.now(), lead = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 60) * 1e3, horizon = now + 14 * 864e5;
+  const now = Date.now(), lead = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 240) * 1e3, horizon = now + 14 * 864e5;
   const items = [];
   for (const f of seasonFx()) {
     const auto = isAutoFx(f), t = realAt(f).getTime();
@@ -31059,7 +31151,7 @@ app.get("/api/admin/ai-queue", admin, (req, res) => {
     if (f.status === "queued") state = "queued";
     else if (f.status === "generating") state = f.hold ? "hold" : "gen";
     else if (f.status === "live") state = "live";
-    else if (f.err && !f.noAuto && (f.autoRetries || 0) > 0 && (f.autoRetries || 0) < 3) state = "retry";
+    else if (f.err && !f.noAuto && (f.autoRetries || 0) > 0) state = "retry";
     else if (f.err) state = "error";
     else if (f.noAuto) state = "excluded";
     else if (now - t > AI_MAX_LATE_MS) state = "overdue";
@@ -31086,7 +31178,7 @@ app.get("/api/admin/ai-queue", admin, (req, res) => {
   res.json({
     auto: !!db.settings.auto,
     leadSec: lead / 1e3,
-    maxAiCalls: +db.settings.maxAiCalls || 6,
+    maxAiCalls: +db.settings.maxAiCalls || 12,
     parallel: +db.settings.aiParallel || 2,
     running,
     queued: queue.length,
@@ -31276,7 +31368,7 @@ app.post("/api/admin/fixture", admin, (req, res) => {
       delete timers[f.id];
       const newStart = realAt(f).getTime();
       const waitMs = newStart - Date.now();
-      const leadMs = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 60) * 1e3;
+      const leadMs = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 240) * 1e3;
       if (waitMs <= 1e3) {
         beginLive(f.id);
       } else if (waitMs <= leadMs + 6e4 && waitMs <= 2147483647) {
@@ -31485,7 +31577,7 @@ app.post("/api/admin/round/real-date", admin, (req, res) => {
       delete timers[f.id];
       const newStart = realAt(f).getTime();
       const waitMs = newStart - Date.now();
-      const leadMs = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 60) * 1e3;
+      const leadMs = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 240) * 1e3;
       if (waitMs <= 1e3) {
         beginLive(f.id);
       } else if (waitMs <= leadMs + 6e4 && waitMs <= 2147483647) {
@@ -36333,7 +36425,7 @@ function runAutoStartTick() {
   } catch (e: any) {
     console.error("auto sync nt/friendly:", e?.message);
   }
-  const now = Date.now(), lead = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 60) * 1e3;
+  const now = Date.now(), lead = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 240) * 1e3;
   for (const f of db.fixtures || []) {
     if (f.season && f.season !== S()) continue;
     if (isOwnedByOtherInstance(f)) continue;

@@ -20142,7 +20142,7 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
     if (renderSeq !== ADMIN_RENDER_SEQ || !ab.isConnected) return;
     const fmt = ms => new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     const hm = ms => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const ST = { wait: ['ждёт', '#2563eb'], queued: ['в очереди на запрос', '#b45309'], gen: ['идёт запрос к ИИ', '#b45309'], hold: ['готов, ждёт начала', '#166534'], live: ['в эфире', '#dc2626'], retry: ['ошибка — автоповтор через 30с', '#d97706'], overdue: ['пропущен (запуск вручную)', '#6b7280'], excluded: ['исключён из автозапуска', '#6b7280'], error: ['ошибка — нужен ручной запуск', '#dc2626'] };
+    const ST = { wait: ['ждёт', '#2563eb'], queued: ['в очереди на запрос', '#b45309'], gen: ['идёт запрос к ИИ', '#b45309'], hold: ['готов, ждёт начала', '#166534'], live: ['в эфире', '#dc2626'], retry: ['ошибка — автоповтор', '#d97706'], overdue: ['пропущен (запуск вручную)', '#6b7280'], excluded: ['исключён из автозапуска', '#6b7280'], error: ['ошибка — нужен ручной запуск', '#dc2626'] };
     ab.innerHTML = `
     <div class="panel"><h3>Очередь нейросети</h3>
       <p class="muted small" style="margin:0 0 8px">ИИ доступен только администратору. По расписанию реального времени сами играются <b>РПЛ, Кубок России (и Суперкубок), переходные и товарищеские матчи</b>: запрос уходит за ${q.leadSec} с до начала и только для этого матча (${q.items.some(i => !i.light) ? '2 запроса: по тайму' : 'по тайму'}). Первая и Вторая лиги и Медиалига запускаются только вручную и симулируются одним запросом — счёт и статистика.</p>
@@ -20508,7 +20508,7 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:12px">
             <div>
               <label>Макс. ИИ-запросов на матч</label>
-              <input id="ai_max_calls" type="number" min="1" value="${cfg.maxAiCalls || 10}">
+              <input id="ai_max_calls" type="number" min="1" value="${cfg.maxAiCalls || 12}">
             </div>
             <div>
               <label>Матчей в ИИ одновременно</label>
@@ -20516,7 +20516,7 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
             </div>
             <div>
               <label>Запрос за … сек до матча</label>
-              <input id="ai_lead_sec" type="number" min="0" max="900" value="${cfg.aiLeadSec ?? 90}">
+              <input id="ai_lead_sec" type="number" min="0" max="900" value="${cfg.aiLeadSec ?? 240}">
             </div>
             <div>
               <label>Запросов на матч (части)</label>
@@ -20608,9 +20608,9 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
             workerUrl: ab.querySelector('#ai_worker_url')?.value?.trim() || '',
             workerSecret: ab.querySelector('#ai_worker_secret')?.value || '',
             clearWorkerSecret: !!(clearEl && clearEl.checked),
-            maxAiCalls: +(ab.querySelector('#ai_max_calls')?.value || 10),
+            maxAiCalls: +(ab.querySelector('#ai_max_calls')?.value || 12),
             aiParallel: +(ab.querySelector('#ai_parallel')?.value || 2),
-            aiLeadSec: +(ab.querySelector('#ai_lead_sec')?.value ?? 90),
+            aiLeadSec: +(ab.querySelector('#ai_lead_sec')?.value ?? 240),
             chunks: +(ab.querySelector('#ai_chunks')?.value || 2),
             grounding: !!ab.querySelector('#ai_grounding')?.checked,
             auto: !!ab.querySelector('#ai_auto')?.checked
