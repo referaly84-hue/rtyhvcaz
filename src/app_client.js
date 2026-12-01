@@ -5006,13 +5006,15 @@ function paintMatch() {
       const splitFormationRows = (starters, formation, reverseRows) => {
         const list = [...(starters || [])];
         if (!list.length) return [];
-        const parts = String(formation || '4-3-3').split('-').map(x => Math.max(0, Math.round(Number(x)))).filter(x => x > 0);
-        const counts = [1, ...(parts.length ? parts : [4, 3, 3])];
+        const layout = typeof clientFormationLayout === 'function'
+          ? clientFormationLayout(formation, list.length)
+          : null;
+        const counts = layout && layout.rowCounts?.length ? layout.rowCounts : [1, 4, 3, 3];
         let ordered = list;
-        if (list.length === 11 && typeof clientFormationSlots === 'function' && typeof clientMatchStartersToSlots === 'function') {
+        if (list.length >= 1 && typeof clientFormationSlots === 'function' && typeof clientMatchStartersToSlots === 'function') {
           const hasAllExplicitSlots = list.every(lp => lp && lp.slotPos);
-          const slotList = clientFormationSlots(formation);
-          if (!hasAllExplicitSlots && slotList.length === 11) {
+          const slotList = clientFormationSlots(formation, list.length);
+          if (!hasAllExplicitSlots && slotList.length === list.length) {
             const idxPool = {};
             const idxIds = list.map((lp, idx) => {
               const idKey = String(idx);
@@ -12097,48 +12099,139 @@ function clientPosBadgeHtml(p, extraStyle = '') {
   if (list.length <= 1) return `<span class="tag"${extraStyle ? ` style="${extraStyle}"` : ''}>${e(list[0])}</span>`;
   return `<span class="tag"${extraStyle ? ` style="${extraStyle}"` : ''} title="Основная: ${e(list[0])}; доп.: ${e(list.slice(1).join(', '))}"><b>${e(list[0])}</b><span style="opacity:.72;font-weight:500"> / ${e(list.slice(1).join(' / '))}</span></span>`;
 }
-function clientFormationSlots(formation) {
-  const parts = String(formation || '4-3-3').split('-').map(x => Math.max(0, Math.round(Number(x)))).filter(x => x > 0);
-  const def = parts[0] || 4;
-  const fwd = parts.length >= 2 ? parts[parts.length - 1] : 3;
-  const midParts = parts.length >= 3 ? parts.slice(1, -1) : [Math.max(0, 10 - def - fwd)];
-  const totalMid = Math.max(0, 10 - def - fwd);
-  const slots = ['ВР'];
-  if (def === 1) slots.push('ЦЗ');
-  else if (def === 2) slots.push('ЦЗ', 'ЦЗ');
-  else if (def === 3) slots.push('ЦЗ', 'ЦЗ', 'ЦЗ');
-  else if (def === 4) slots.push('ЛЗ', 'ЦЗ', 'ЦЗ', 'ПЗ');
-  else if (def === 5) slots.push('ЛЗ', 'ЦЗ', 'ЦЗ', 'ЦЗ', 'ПЗ');
-  else { slots.push('ЛЗ'); for (let i = 0; i < def - 2; i++) slots.push('ЦЗ'); slots.push('ПЗ'); }
-  if (midParts.length >= 2 && midParts.reduce((a, b) => a + b, 0) === totalMid) {
-    const dm = midParts[0], am = midParts[midParts.length - 1];
-    const cm = midParts.length >= 3 ? midParts.slice(1, -1).reduce((a, b) => a + b, 0) : 0;
-    if (dm === 1) slots.push('ОП');
-    else if (dm === 2) slots.push('ОП', 'ОП');
-    else if (dm === 3) slots.push('ЦП', 'ОП', 'ЦП');
-    else if (dm === 4) slots.push('ЛП', 'ЦП', 'ЦП', 'ПП');
-    else if (dm >= 5) { slots.push('ЛП', 'ОП', 'ЦП', 'ОП', 'ПП'); for (let i = 5; i < dm; i++) slots.push('ЦП'); }
-    for (let i = 0; i < cm; i++) slots.push('ЦП');
-    if (am === 1) slots.push('АП');
-    else if (am === 2) slots.push('АП', 'АП');
-    else if (am === 3) slots.push('ЛВ', 'АП', 'ПВ');
-    else if (am === 4) slots.push('ЛП', 'ЦП', 'АП', 'ПП');
-    else if (am >= 5) { slots.push('ЛП', 'ЦП', 'АП', 'ЦП', 'ПП'); for (let i = 5; i < am; i++) slots.push('АП'); }
-  } else {
-    if (totalMid === 1) slots.push('ЦП');
-    else if (totalMid === 2) slots.push('ЦП', 'ЦП');
-    else if (totalMid === 3) slots.push('ОП', 'ЦП', 'АП');
-    else if (totalMid === 4) slots.push('ЛП', 'ЦП', 'ЦП', 'ПП');
-    else if (totalMid === 5) slots.push('ЛП', 'ОП', 'ЦП', 'АП', 'ПП');
-    else if (totalMid >= 6) { slots.push('ЛП', 'ОП', 'ЦП', 'ЦП', 'АП', 'ПП'); for (let i = 6; i < totalMid; i++) slots.push('ЦП'); }
+const CLIENT_FORMATION_PRESETS = ['4-3-3', '4-4-2', '4-2-3-1', '3-5-2', '3-4-2-1', '5-3-2', '4-1-2-1-2'];
+
+function clientParseFormationNums(formation) {
+  const raw = String(formation || '').trim();
+  const matches = raw.match(/\d+/g);
+  if (!matches || !matches.length) return [4, 3, 3];
+  const nums = matches.slice(0, 14).map(x => Math.max(0, Math.min(20, Math.round(Number(x)))));
+  return nums.some(x => x > 0) ? nums : [4, 3, 3];
+}
+function clientNormalizeFormationStr(raw) {
+  const s = String(raw || '').replace(/[<>]/g, '').trim();
+  if (!s) return '4-3-3';
+  if (/^\d+(?:[-/\s.,:]+\d+)*$/.test(s)) {
+    return clientParseFormationNums(s).join('-').slice(0, 36) || '4-3-3';
   }
-  if (fwd === 1) slots.push('ЦФ');
-  else if (fwd === 2) slots.push('ЦФ', 'ЦФ');
-  else if (fwd === 3) slots.push('ЛВ', 'ЦФ', 'ПВ');
-  else if (fwd === 4) slots.push('ЛВ', 'ЦФ', 'ЦФ', 'ПВ');
-  else if (fwd >= 5) { slots.push('ЛВ'); for (let i = 0; i < fwd - 2; i++) slots.push('ЦФ'); slots.push('ПВ'); }
-  while (slots.length < 11) slots.push('ЦП');
-  return slots.slice(0, 11);
+  return s.slice(0, 36) || '4-3-3';
+}
+function clientIsValidFormationInput(fmStr) {
+  const s = String(fmStr || '').trim();
+  if (!s) return false;
+  if (/[-/\s.,:]$/.test(s)) return false;
+  const m = s.match(/\d+/g);
+  return !!(m && m.length >= 1 && m.some(x => Number(x) > 0));
+}
+function clientBuildOutfieldLineSlots(count, lineIdx, totalLines) {
+  if (count <= 0) return [];
+  if (totalLines === 1) {
+    if (count === 1) return ['ЦФ'];
+    if (count === 2) return ['ЦЗ', 'ЦФ'];
+    if (count === 3) return ['ЦЗ', 'ЦП', 'ЦФ'];
+    const slots = [];
+    const defCnt = Math.max(1, Math.round(count * 0.35));
+    const fwdCnt = Math.max(1, Math.round(count * 0.25));
+    const midCnt = Math.max(0, count - defCnt - fwdCnt);
+    slots.push(...clientBuildOutfieldLineSlots(defCnt, 0, 3));
+    slots.push(...clientBuildOutfieldLineSlots(midCnt, 1, 3));
+    slots.push(...clientBuildOutfieldLineSlots(fwdCnt, 2, 3));
+    return slots.slice(0, count);
+  }
+  if (lineIdx === 0) {
+    if (count === 1) return ['ЦЗ'];
+    if (count === 2) return ['ЦЗ', 'ЦЗ'];
+    if (count === 3) return ['ЦЗ', 'ЦЗ', 'ЦЗ'];
+    if (count === 4) return ['ЛЗ', 'ЦЗ', 'ЦЗ', 'ПЗ'];
+    if (count === 5) return ['ЛЗ', 'ЦЗ', 'ЦЗ', 'ЦЗ', 'ПЗ'];
+    return ['ЛЗ', ...Array(count - 2).fill('ЦЗ'), 'ПЗ'];
+  }
+  if (lineIdx === totalLines - 1) {
+    if (count === 1) return ['ЦФ'];
+    if (count === 2) return ['ЦФ', 'ЦФ'];
+    if (count === 3) return ['ЛВ', 'ЦФ', 'ПВ'];
+    if (count === 4) return ['ЛВ', 'ЦФ', 'ЦФ', 'ПВ'];
+    return ['ЛВ', ...Array(count - 2).fill('ЦФ'), 'ПВ'];
+  }
+  if (totalLines === 3) {
+    if (count === 1) return ['ЦП'];
+    if (count === 2) return ['ЦП', 'ЦП'];
+    if (count === 3) return ['ОП', 'ЦП', 'АП'];
+    if (count === 4) return ['ЛП', 'ЦП', 'ЦП', 'ПП'];
+    if (count === 5) return ['ЛП', 'ОП', 'ЦП', 'АП', 'ПП'];
+    return ['ЛП', 'ОП', ...Array(count - 4).fill('ЦП'), 'АП', 'ПП'];
+  }
+  if (lineIdx === 1) {
+    if (count === 1) return ['ОП'];
+    if (count === 2) return ['ОП', 'ОП'];
+    if (count === 3) return ['ЦП', 'ОП', 'ЦП'];
+    if (count === 4) return ['ЛП', 'ЦП', 'ЦП', 'ПП'];
+    return ['ЛП', 'ОП', ...Array(count - 4).fill('ЦП'), 'ОП', 'ПП'];
+  }
+  if (lineIdx === totalLines - 2) {
+    if (count === 1) return ['АП'];
+    if (count === 2) return ['АП', 'АП'];
+    if (count === 3) return ['ЛВ', 'АП', 'ПВ'];
+    if (count === 4) return ['ЛП', 'ЦП', 'АП', 'ПП'];
+    return ['ЛП', 'ЦП', 'АП', ...Array(count - 4).fill('ЦП'), 'ПП'];
+  }
+  if (count === 1) return ['ЦП'];
+  if (count === 2) return ['ЦП', 'ЦП'];
+  if (count === 3) return ['ЛП', 'ЦП', 'ПП'];
+  if (count === 4) return ['ЛП', 'ЦП', 'ЦП', 'ПП'];
+  return ['ЛП', ...Array(count - 2).fill('ЦП'), 'ПП'];
+}
+function clientFormationLayout(formation, targetCount = 11) {
+  const nTarget = Math.max(0, Math.min(11, Math.round(Number(targetCount) ?? 11)));
+  const nums = clientParseFormationNums(formation);
+  const sumAll = nums.reduce((a, b) => a + b, 0);
+  const hasExplicitGk = nums.length >= 2 && nums[0] === 1 && sumAll === (nTarget || 11);
+  const outfieldRaw = (hasExplicitGk ? nums.slice(1) : nums).filter(x => x > 0);
+  const lines = outfieldRaw.length ? outfieldRaw : [4, 3, 3];
+  const rawRowSpecs = [{ kind: 'gk', slots: ['ВР'] }];
+  lines.forEach((cnt, idx) => {
+    rawRowSpecs.push({ kind: 'line', slots: clientBuildOutfieldLineSlots(cnt, idx, lines.length) });
+  });
+  const rawTotal = rawRowSpecs.reduce((acc, r) => acc + r.slots.length, 0);
+  const rowsBottomToTop = [];
+  let cursor = 0;
+  for (const r of rawRowSpecs) {
+    if (cursor >= nTarget) break;
+    const take = Math.min(r.slots.length, nTarget - cursor);
+    if (take > 0) {
+      const items = [];
+      for (let k = 0; k < take; k++) {
+        items.push({ slotIdx: cursor + k, slotPos: r.slots[k] });
+      }
+      rowsBottomToTop.push({ kind: r.kind, items });
+      cursor += take;
+    }
+  }
+  if (cursor < nTarget) {
+    const extraItems = [];
+    while (cursor < nTarget) {
+      extraItems.push({ slotIdx: cursor, slotPos: 'ЦП' });
+      cursor++;
+    }
+    const insertAt = Math.min(rowsBottomToTop.length, 2);
+    rowsBottomToTop.splice(insertAt, 0, { kind: 'extra', items: extraItems });
+  }
+  const slots = [];
+  rowsBottomToTop.forEach(r => r.items.forEach(it => { slots[it.slotIdx] = it.slotPos; }));
+  return {
+    normalized: lines.join('-'),
+    rawLines: lines,
+    hasExplicitGk,
+    rawTotal,
+    sumMismatch: nTarget > 0 && rawTotal !== nTarget,
+    slots,
+    rowCounts: rowsBottomToTop.map(r => r.items.length),
+    rowsBottomToTop,
+    rowsTopToBottom: [...rowsBottomToTop].reverse()
+  };
+}
+function clientFormationSlots(formation, targetCount = 11) {
+  return clientFormationLayout(formation, targetCount).slots;
 }
 function clientSinglePosFit(naturalPos, slotPos) {
   const nat = clientNormPos(naturalPos), slot = clientNormPos(slotPos);
@@ -12208,7 +12301,7 @@ function clientMatchStartersToSlots(slotList, starterIds, poolById) {
   return slotList.slice(0, n).map((slotPos, idx) => ({ idx, slotPos, pid: assigned[idx] }));
 }
 function clientPatchSlotsOnChange(prevSlots, starterIds, poolById) {
-  if (!Array.isArray(prevSlots) || prevSlots.length !== 11 || !Array.isArray(starterIds) || starterIds.length !== 11) return prevSlots;
+  if (!Array.isArray(prevSlots) || !Array.isArray(starterIds) || !starterIds.length || prevSlots.length !== starterIds.length) return prevSlots;
   const sSet = new Set(starterIds);
   const oldSet = new Set(prevSlots.map(x => x?.pid).filter(Boolean));
   const added = starterIds.filter(id => !oldSet.has(id));
@@ -12230,12 +12323,14 @@ function clientPatchSlotsOnChange(prevSlots, starterIds, poolById) {
   return next.every(x => x.pid) ? next : prevSlots;
 }
 function clientAssignSlots(formation, starterIds, savedSlots, poolById) {
-  const slotList = clientFormationSlots(formation);
+  const n = (starterIds || []).length;
+  if (!n) return [];
+  const slotList = clientFormationSlots(formation, n);
   const stSet = new Set(starterIds);
-  if (Array.isArray(savedSlots) && savedSlots.length === 11) {
+  if (Array.isArray(savedSlots) && savedSlots.length === n) {
     const used = new Set();
     const ok = savedSlots.every(it => it && it.pid && stSet.has(it.pid) && !used.has(it.pid) && (used.add(it.pid), true));
-    if (ok && used.size === 11) {
+    if (ok && used.size === n) {
       return savedSlots.map((it, idx) => {
         const normSlot = clientNormPos(it.slot || slotList[idx]);
         const slotPos = CLIENT_POSES.includes(normSlot) ? normSlot : slotList[idx];
@@ -12244,6 +12339,271 @@ function clientAssignSlots(formation, starterIds, savedSlots, poolById) {
     }
   }
   return clientMatchStartersToSlots(slotList, starterIds, poolById);
+}
+function renderInteractivePitchSlotsEditor({
+  wrap,
+  fm,
+  sPids,
+  currentSlots,
+  poolById,
+  roles,
+  isAdmin,
+  fFatMap,
+  fAvailMap,
+  sideTheme = 'home',
+  slotPosCls = 'slot-pos-pick',
+  slotPickCls = 'slot-pick',
+  autoBtnId = 'auto_slots_btn',
+  resetBtnId = 'reset_slots_btn',
+  titleText,
+  emptyMsg,
+  isLocked = false,
+  allowAnyCount = false,
+  onSyncSlots,
+  onUpdateSlots,
+  onResetSlots,
+  onAutoSlots
+}) {
+  if (!wrap) return;
+  const needCount = allowAnyCount ? sPids.length >= 1 : sPids.length === 11;
+  const layout = clientFormationLayout(fm || '4-3-3', Math.max(1, sPids.length || 11));
+  const fmLabel = String(fm || layout.normalized || '4-3-3').trim() || '4-3-3';
+  if (!needCount) {
+    wrap._swapSrcIdx = null;
+    wrap.innerHTML = `
+      <div class="pitch-edit-head">
+        <div style="font-weight:700;font-size:13.5px">${titleText || `📍 Схема на поле (${e(fmLabel)})`}</div>
+        <span class="tag" style="font-size:11px">Линии: ${e(layout.normalized)}</span>
+      </div>
+      <div class="muted small" style="margin-bottom:8px">${emptyMsg || 'Выберите игроков стартового состава, чтобы увидеть и настроить их на поле.'}</div>
+      <div class="pitch-edit-board compact-rows" style="min-height:240px;opacity:.78">
+        <div class="m-pitch-line-mid"></div>
+        <div class="m-pitch-circle-mid"></div>
+        <div class="m-pitch-box-top"></div>
+        <div class="m-pitch-box-bot"></div>
+        <div class="pitch-edit-dir"><span>▲ Атака</span><span>${e(fmLabel)}</span></div>
+        <div class="pitch-edit-rows">
+          ${layout.rowsTopToBottom.map(row => `<div class="pitch-edit-row">${row.items.map(it => `
+            <div class="pitch-edit-node is-locked" style="width:76px;min-width:68px;flex:0 1 76px;opacity:.85">
+              <div class="pitch-edit-circle ${sideTheme} ${it.slotPos === 'ВР' ? 'gk' : ''}" style="width:34px;height:34px;font-size:11px">${e(it.slotPos)}</div>
+              <div class="pitch-edit-nat">Слот ${it.slotIdx + 1}</div>
+            </div>`).join('')}</div>`).join('')}
+        </div>
+        <div class="pitch-edit-dir"><span>▼ Свои ворота</span><span>Ожидание старта</span></div>
+      </div>`;
+    return;
+  }
+
+  let workingSlots = Array.isArray(currentSlots) ? currentSlots.map(x => ({ ...x })) : [];
+  if (workingSlots.length === sPids.length) {
+    workingSlots = clientPatchSlotsOnChange(workingSlots, sPids, poolById);
+  }
+  const defaultSlots = layout.slots;
+  const assigned = clientAssignSlots(fm, sPids, workingSlots, poolById);
+  workingSlots = assigned.map(a => ({ slot: a.slotPos, pid: a.pid }));
+  if (onSyncSlots) onSyncSlots(workingSlots);
+
+  if (wrap._swapSrcIdx != null && (wrap._swapSrcIdx < 0 || wrap._swapSrcIdx >= assigned.length || isLocked)) {
+    wrap._swapSrcIdx = null;
+  }
+  const hasCustomSlots = workingSlots.some((s, idx) => s.slot !== defaultSlots[idx]);
+  const forcedList = [];
+  assigned.forEach(item => {
+    const chosenP = poolById[item.pid];
+    const fit = clientPosFit(chosenP || 'ЦП', item.slotPos);
+    if (fit.severity === 'forced' || fit.severity === 'critical') {
+      forcedList.push(`${chosenP?.name || item.pid}: ${clientPosLabel(chosenP || '?')} → ${item.slotPos}`);
+    }
+  });
+
+  const shortPitchName = full => {
+    const parts = String(full || '').trim().split(/\s+/);
+    if (parts.length <= 1) return parts[0] || '';
+    if (parts[0].length <= 3 && parts.length >= 2) return parts.join(' ');
+    return parts.length >= 2 ? `${parts[0]} ${parts[1][0]}.` : parts[0];
+  };
+
+  const swapSrcItem = wrap._swapSrcIdx != null ? assigned[wrap._swapSrcIdx] : null;
+  const swapSrcName = swapSrcItem ? (poolById[swapSrcItem.pid]?.name || swapSrcItem.pid) : '';
+
+  const rowsHtml = layout.rowsTopToBottom.map(row => `
+    <div class="pitch-edit-row">
+      ${row.items.map(rIt => {
+        const item = assigned[rIt.slotIdx];
+        if (!item) return '';
+        const chosenP = poolById[item.pid];
+        const fit = clientPosFit(chosenP || 'ЦП', item.slotPos);
+        const natPos = clientNormPos(chosenP?.pos || 'ЦП');
+        const isSwapSrc = wrap._swapSrcIdx === item.slotIdx;
+        const isCap = roles?.captain === item.pid;
+        const pFat = isAdmin ? (fFatMap?.[item.pid] || chosenP?.fatigue) : null;
+        const pAvail = fAvailMap?.[item.pid] ? fAvailMap[item.pid].available : (chosenP?.available ?? true);
+        const fatReadiness = pAvail === false ? 0 : (pFat?.readiness != null ? Math.round(Number(pFat.readiness)) : null);
+        const fatCol = pAvail === false ? '#dc2626' : (fatReadiness >= 85 ? '#16a34a' : (fatReadiness >= 65 ? '#f59e0b' : '#dc2626'));
+        const fitShort = fit.severity === 'exact' ? '✓' : (fit.severity === 'minor' ? '~' : (fit.severity === 'forced' ? '⚠' : '🚫'));
+        const ringColor = fit.severity === 'critical' ? '#f87171' : (fit.severity === 'forced' ? '#fbbf24' : (fit.severity === 'minor' ? '#7dd3fc' : 'rgba(255,255,255,0.92)'));
+        const slotPosOpts = CLIENT_POSES.map(pos => `<option value="${pos}" ${pos === item.slotPos ? 'selected' : ''}>${pos}</option>`).join('');
+        const opts = sPids.map(pid => {
+          const sp = poolById[pid];
+          return `<option value="${e(pid)}" ${pid === item.pid ? 'selected' : ''}>${e(shortPitchName(sp?.name || pid))} · ${e(clientPosLabel(sp || '?'))}</option>`;
+        }).join('');
+        return `<div class="pitch-edit-node ${isSwapSrc ? 'is-swap-src' : ''} ${isLocked ? 'is-locked' : ''}" draggable="${isLocked ? 'false' : 'true'}" data-pitch-slot-idx="${item.slotIdx}" title="${e((chosenP?.name || item.pid) + ' · позиция ' + item.slotPos + ' (' + fit.badge + ')')}">
+          <div class="pitch-edit-top">
+            <select class="${slotPosCls}" data-slot-idx="${item.slotIdx}" title="Позиция слота в схеме">${slotPosOpts}</select>
+            <span class="pitch-edit-fit-pill" style="background:${fit.bg};color:${fit.color};border:1px solid ${fit.border}" title="${e(fit.badge)}">${fitShort}</span>
+          </div>
+          <div class="pitch-edit-circle ${sideTheme} ${item.slotPos === 'ВР' ? 'gk' : ''}" style="border-color:${ringColor}">
+            <span>${e(item.slotPos)}</span>
+            ${isCap ? '<span class="pitch-edit-cap" title="Капитан">©</span>' : ''}
+            ${isAdmin && fatReadiness !== null ? `<span class="pitch-edit-fat" style="background:${fatCol};color:#fff">${fatReadiness}%</span>` : ''}
+          </div>
+          <select class="${slotPickCls} pitch-edit-player-sel" data-slot-idx="${item.slotIdx}" data-slot-pos="${e(item.slotPos)}" title="Выбрать игрока на эту позицию">${opts}</select>
+          ${natPos !== item.slotPos ? `<div class="pitch-edit-nat" style="${fit.severity === 'critical' || fit.severity === 'forced' ? 'color:#fde68a' : ''}">родн: ${e(clientPosLabel(chosenP || natPos))}</div>` : ''}
+        </div>`;
+      }).join('')}
+    </div>`).join('');
+
+  wrap.innerHTML = `
+    <div class="pitch-edit-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div style="font-weight:700;font-size:13.5px">${titleText || `📍 Визуальная схема на поле (${e(fmLabel)})`}</div>
+        <span class="tag" style="font-size:11px;background:#ecfdf5;color:#166534;border-color:#a7f3d0">Слоты: ВР + ${e(layout.normalized)} (${assigned.length})</span>
+        ${layout.sumMismatch ? `<span class="tag" style="font-size:11px;background:#fffbeb;color:#92400e;border-color:#fcd34d" title="Схема и число игроков адаптированы автоматически">⚠ Линий на ${layout.rawTotal}, выбрано ${assigned.length}</span>` : ''}
+      </div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn sm alt" id="${autoBtnId}" style="font-size:11.5px;padding:3px 9px">✨ Автоподбор</button>
+        ${hasCustomSlots && resetBtnId ? `<button type="button" class="btn sm alt" id="${resetBtnId}" style="font-size:11.5px;padding:3px 9px" title="Вернуть стандартные позиции схемы ${e(fmLabel)}">↺ Сбросить позиции</button>` : ''}
+      </div>
+    </div>
+    ${swapSrcItem ? `<div class="pitch-edit-swap-banner">
+      <span>🔄 Выбран <b>${e(swapSrcName)}</b> (${e(swapSrcItem.slotPos)}) — нажмите на любую другую карточку на поле для обмена местами.</span>
+      <button type="button" class="btn sm alt pitch-cancel-swap-btn" style="padding:2px 8px;font-size:11px">Отмена</button>
+    </div>` : ''}
+    <div class="pitch-edit-board ${layout.rowsTopToBottom.length >= 5 ? 'compact-rows' : ''}">
+      <div class="m-pitch-line-mid"></div>
+      <div class="m-pitch-circle-mid"></div>
+      <div class="m-pitch-box-top"></div>
+      <div class="m-pitch-box-bot"></div>
+      <div class="pitch-edit-dir"><span>▲ Направление атаки</span><span>${e(fmLabel)}</span></div>
+      <div class="pitch-edit-rows">${rowsHtml}</div>
+      <div class="pitch-edit-dir"><span>▼ Свои ворота</span><span>Игроков на поле: ${assigned.length}</span></div>
+    </div>
+    <div class="muted small" style="margin-top:7px">Перетащите карточку игрока на другую позицию (или нажмите на двух игроков по очереди), чтобы поменять их местами; позицию (ЛЗ, ЦП, ЦФ и др.) можно изменить прямо в белом списке на карточке.</div>
+    ${forcedList.length ? `<div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:#fffbeb;border:1px solid #fcd34d;color:#b45309;font-size:12px"><b>⚠ Предупреждение по роли:</b> ${e(forcedList.join('; '))} — крайне непривычная позиция (ВР в поле/в ворота или ЦЗ↔ЦФ); оценивается симулятором с учётом профиля игрока.</div>` : ''}
+  `;
+
+  wrap.querySelector(`#${autoBtnId}`)?.addEventListener('click', () => {
+    if (isLocked) return;
+    wrap._swapSrcIdx = null;
+    if (onAutoSlots) onAutoSlots(layout.slots);
+  });
+  if (resetBtnId) {
+    wrap.querySelector(`#${resetBtnId}`)?.addEventListener('click', () => {
+      if (isLocked) return;
+      wrap._swapSrcIdx = null;
+      if (onResetSlots) onResetSlots();
+    });
+  }
+  wrap.querySelector('.pitch-cancel-swap-btn')?.addEventListener('click', () => {
+    wrap._swapSrcIdx = null;
+    onUpdateSlots(workingSlots);
+  });
+  wrap.querySelectorAll(`.${slotPosCls}`).forEach(sel => {
+    sel.addEventListener('change', () => {
+      if (isLocked) return;
+      const idx = Number(sel.dataset.slotIdx);
+      const next = workingSlots.map(x => ({ ...x }));
+      if (next[idx]) next[idx].slot = sel.value;
+      wrap._swapSrcIdx = null;
+      onUpdateSlots(next);
+    });
+  });
+  wrap.querySelectorAll(`.${slotPickCls}`).forEach(sel => {
+    sel.addEventListener('change', () => {
+      if (isLocked) return;
+      const idx = Number(sel.dataset.slotIdx);
+      const newPid = sel.value;
+      const next = workingSlots.map(x => ({ ...x }));
+      const oldPid = next[idx]?.pid;
+      const prevIdx = next.findIndex((x, k) => k !== idx && x.pid === newPid);
+      if (prevIdx >= 0 && oldPid) next[prevIdx].pid = oldPid;
+      if (next[idx]) next[idx].pid = newPid;
+      wrap._swapSrcIdx = null;
+      onUpdateSlots(next);
+    });
+  });
+
+  if (!isLocked) {
+    let dragFromIdx = null;
+    const swapSlots = (idxA, idxB) => {
+      if (idxA == null || idxB == null || idxA === idxB) return;
+      const next = workingSlots.map(x => ({ ...x }));
+      if (!next[idxA] || !next[idxB]) return;
+      const tmpPid = next[idxA].pid;
+      next[idxA].pid = next[idxB].pid;
+      next[idxB].pid = tmpPid;
+      wrap._swapSrcIdx = null;
+      onUpdateSlots(next);
+    };
+    wrap.querySelectorAll('.pitch-edit-node[data-pitch-slot-idx]').forEach(node => {
+      const idx = Number(node.dataset.pitchSlotIdx);
+      node.addEventListener('dragstart', ev => {
+        if (ev.target.closest('select,button')) {
+          ev.preventDefault();
+          return;
+        }
+        dragFromIdx = idx;
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', String(idx));
+        }
+        node.style.opacity = '0.6';
+      });
+      node.addEventListener('dragend', () => {
+        dragFromIdx = null;
+        node.style.opacity = '';
+        wrap.querySelectorAll('.pitch-edit-node.is-drop-over').forEach(el => el.classList.remove('is-drop-over'));
+      });
+      node.addEventListener('dragover', ev => {
+        if (dragFromIdx === null || dragFromIdx === idx) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+        node.classList.add('is-drop-over');
+      });
+      node.addEventListener('dragleave', () => {
+        node.classList.remove('is-drop-over');
+      });
+      node.addEventListener('drop', ev => {
+        ev.preventDefault();
+        node.classList.remove('is-drop-over');
+        const from = dragFromIdx != null ? dragFromIdx : Number(ev.dataTransfer?.getData('text/plain'));
+        dragFromIdx = null;
+        if (Number.isFinite(from) && from !== idx) {
+          swapSlots(from, idx);
+        }
+      });
+      node.addEventListener('click', ev => {
+        if (ev.target.closest('select,button')) return;
+        if (wrap._swapSrcIdx == null) {
+          wrap._swapSrcIdx = idx;
+          renderInteractivePitchSlotsEditor({
+            wrap, fm, sPids, currentSlots: workingSlots, poolById, roles, isAdmin,
+            fFatMap, fAvailMap, sideTheme, slotPosCls, slotPickCls, autoBtnId, resetBtnId,
+            titleText, emptyMsg, isLocked, allowAnyCount, onSyncSlots, onUpdateSlots, onResetSlots, onAutoSlots
+          });
+        } else if (wrap._swapSrcIdx === idx) {
+          wrap._swapSrcIdx = null;
+          renderInteractivePitchSlotsEditor({
+            wrap, fm, sPids, currentSlots: workingSlots, poolById, roles, isAdmin,
+            fFatMap, fAvailMap, sideTheme, slotPosCls, slotPickCls, autoBtnId, resetBtnId,
+            titleText, emptyMsg, isLocked, allowAnyCount, onSyncSlots, onUpdateSlots, onResetSlots, onAutoSlots
+          });
+        } else {
+          swapSlots(wrap._swapSrcIdx, idx);
+        }
+      });
+    });
+  }
 }
 
 function renderFatigueBadge(fat, available, unavailReason, opts = {}) {
@@ -12690,7 +13050,11 @@ function lineupForm(box, f, c, withT, app) {
 
   box.innerHTML = `${noRestrictionsBanner}<div class="lineup-lock-notice" style="display:none;margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12.5px;font-weight:600">🔒 До начала матча осталось менее 10 минут — вносить правки в состав и тактику уже нельзя (доступен только просмотр).</div>
   ${(isFriendlyComp || subRules.isCustom || matchFmt.isCustom || varRule.isCustom || tbRule.isCustom) ? `<div style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;font-size:12.5px">⏱ <b>Формат матча:</b> ${e(matchFmt.label)} · 🔄 <b>Замены:</b> ${e(subRules.label)} · ⚖️ <b>При ничьей:</b> ${e(tbRule.shortLabel)} · 📺 <b>VAR:</b> ${e(varRule.shortLabel)}${(f.friendlyConditions || f.note) ? ` · <span class="muted">${e(f.friendlyConditions || f.note)}</span>` : ''}</div>` : ''}
-  <label>Схема</label><input class="fm" value="${e(L.formation || '4-3-3')}" style="max-width:140px">
+  <label>Схема <span class="muted small">(можно ввести абсолютно любую: 4-1-2-1-2, 3-2-2-2-1, 5-5, 10 и т.д.)</span></label>
+  <div class="fm-row-box">
+    <input class="fm" value="${e(L.formation || '4-3-3')}" placeholder="Например: 4-1-2-1-2" style="max-width:170px">
+    <div class="fm-presets">${CLIENT_FORMATION_PRESETS.map(pf => `<button type="button" class="fm-preset-chip ${String(L.formation || '4-3-3').trim() === pf ? 'on' : ''}" data-fm-preset="${pf}">${pf}</button>`).join('')}</div>
+  </div>
   <div class="row sp" style="gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 6px">
     <label style="margin:0">${noRestrictions ? 'Состав: выберите 1–11 игроков в старт (без ограничений)' : `Состав: выберите 11 в старт и до ${subRules.maxBench > 12 ? subRules.maxBench : 9} на скамейку`} <span class="muted small" data-cnt></span></label>
     <button type="button" class="btn sm alt reset-lineup-btn" title="Снять всех игроков со старта и скамейки">🧹 Сбросить состав</button>
@@ -12769,12 +13133,7 @@ function lineupForm(box, f, c, withT, app) {
         }))
     : [];
   let lastValidFm = String(L.formation || '4-3-3').trim();
-  const isCompleteFormation = fmStr => {
-    const s = String(fmStr || '').trim();
-    if (!/^\d+(?:-\d+){1,3}$/.test(s)) return false;
-    const sum = s.split('-').reduce((a, b) => a + Number(b), 0);
-    return sum === 10;
-  };
+  const isCompleteFormation = fmStr => clientIsValidFormationInput(fmStr);
 
   let bonusEditorApi = null;
   const isLineupLocked = () => getClientLineupLockInfo(f).locked;
@@ -12790,7 +13149,7 @@ function lineupForm(box, f, c, withT, app) {
       deadlineNote.style.color = locked ? '#991b1b' : '';
     }
     if (!locked) return;
-    box.querySelectorAll('.fm, select[data-p], .reset-lineup-btn, #slots_editor select, #slots_editor button, #subs_editor input, #subs_editor select, #subs_editor button, #roles_editor select, .tactic-preset-sel, .apply-tactic-preset-btn, .tc1, .sp1, .tr1, .clear-tactics-btn, .clear-speech-btn, .clear-training-btn, .save').forEach(el => {
+    box.querySelectorAll('.fm, .fm-preset-chip, select[data-p], .reset-lineup-btn, #slots_editor select, #slots_editor button, #subs_editor input, #subs_editor select, #subs_editor button, #roles_editor select, .tactic-preset-sel, .apply-tactic-preset-btn, .tc1, .sp1, .tr1, .clear-tactics-btn, .clear-speech-btn, .clear-training-btn, .save').forEach(el => {
       el.disabled = true;
     });
     if (bonusEditorApi?.applyLockUi) bonusEditorApi.applyLockUi();
@@ -12806,87 +13165,62 @@ function lineupForm(box, f, c, withT, app) {
     };
   };
 
+  const syncFmPresetChips = () => {
+    const cur = String(box.querySelector('.fm')?.value || '').trim();
+    box.querySelectorAll('.fm-preset-chip[data-fm-preset]').forEach(btn => {
+      btn.classList.toggle('on', btn.dataset.fmPreset === cur);
+    });
+  };
+
   const renderSlotsEditor = () => {
     const wrap = box.querySelector('#slots_editor');
     if (!wrap) return;
     const { sPids } = getSelected();
-    const fm = box.querySelector('.fm')?.value || '4-3-3';
-    if ((!noRestrictions && sPids.length < 11) || (noRestrictions && sPids.length === 0)) {
-      wrap.innerHTML = `<div style="font-weight:700;font-size:13px;margin-bottom:4px">📍 Позиции в схеме (${e(fm)})</div><div class="muted small">${noRestrictions ? 'Выберите хотя бы 1 игрока в старт, чтобы настроить позиции в схеме.' : 'Выберите 11 игроков в стартовый состав, чтобы настроить их позиции в схеме.'}</div>`;
-      return;
-    }
-    if (currentSlots.length === 11) {
-      currentSlots = clientPatchSlotsOnChange(currentSlots, sPids, poolById);
-    }
-    const defaultSlots = clientFormationSlots(fm);
-    const assigned = clientAssignSlots(fm, sPids, currentSlots, poolById);
-    currentSlots = assigned.map(a => ({ slot: a.slotPos, pid: a.pid }));
-    const hasCustomSlots = currentSlots.some((s, idx) => s.slot !== defaultSlots[idx]);
-    const forcedList = [];
-    const rowsHtml = assigned.map(item => {
-      const chosenP = poolById[item.pid];
-      const fit = clientPosFit(chosenP || 'ЦП', item.slotPos);
-      if (fit.severity === 'forced' || fit.severity === 'critical') {
-        forcedList.push(`${chosenP?.name || item.pid}: ${clientPosLabel(chosenP || '?')} → ${item.slotPos}`);
+    const rawFm = String(box.querySelector('.fm')?.value || '').trim();
+    const fm = clientIsValidFormationInput(rawFm) ? rawFm : (lastValidFm || '4-3-3');
+    syncFmPresetChips();
+    renderInteractivePitchSlotsEditor({
+      wrap,
+      fm,
+      sPids,
+      currentSlots,
+      poolById,
+      roles: currentRoles,
+      isAdmin,
+      fFatMap,
+      fAvailMap,
+      sideTheme: 'home',
+      slotPosCls: 'slot-pos-pick',
+      slotPickCls: 'slot-pick',
+      autoBtnId: 'auto_slots_btn',
+      resetBtnId: 'reset_slots_btn',
+      titleText: `📍 Визуальная схема на поле (${e(fm)})`,
+      emptyMsg: noRestrictions
+        ? 'Выберите хотя бы 1 игрока в старт, чтобы расставить их на поле.'
+        : 'Выберите 11 игроков в стартовый состав, чтобы расставить их на поле.',
+      isLocked: isLineupLocked(),
+      allowAnyCount: noRestrictions,
+      onSyncSlots: valid => { currentSlots = valid; },
+      onUpdateSlots: next => {
+        currentSlots = next;
+        renderSlotsEditor();
+        applyLineupLockUi();
+        schedulePreview();
+      },
+      onResetSlots: () => {
+        currentSlots = [];
+        renderSlotsEditor();
+        applyLineupLockUi();
+        schedulePreview();
+      },
+      onAutoSlots: defaultSlotsList => {
+        const targetSlots = currentSlots.length === sPids.length ? currentSlots.map(x => x.slot) : defaultSlotsList;
+        const rematched = clientMatchStartersToSlots(targetSlots, sPids, poolById);
+        currentSlots = rematched.map(a => ({ slot: a.slotPos, pid: a.pid }));
+        renderSlotsEditor();
+        applyLineupLockUi();
+        schedulePreview();
       }
-      const pFat = isAdmin ? (fFatMap[item.pid] || chosenP?.fatigue) : null;
-      const pAvail = fAvailMap[item.pid] ? fAvailMap[item.pid].available : (chosenP?.available ?? true);
-      const compactFat = isAdmin ? renderFatigueBadge(pFat, pAvail, '', { compact: true }) : '';
-      const slotPosOpts = CLIENT_POSES.map(pos => `<option value="${pos}" ${pos === item.slotPos ? 'selected' : ''}>${pos}</option>`).join('');
-      const opts = sPids.map(pid => {
-        const sp = poolById[pid];
-        return `<option value="${e(pid)}" ${pid === item.pid ? 'selected' : ''}>${e(clientPosLabel(sp || '?'))} · ${e(sp?.name || pid)}</option>`;
-      }).join('');
-      return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed var(--line);flex-wrap:wrap">
-        <select class="slot-pos-pick" data-slot-idx="${item.idx}" title="Выбрать позицию слота в схеме" style="width:74px;min-width:68px;font-weight:700;text-align:center;padding:4px 6px">${slotPosOpts}</select>
-        <select class="slot-pick" data-slot-idx="${item.idx}" data-slot-pos="${e(item.slotPos)}" style="flex:1;min-width:140px">${opts}</select>
-        ${compactFat}
-        <span class="tag" style="font-size:11px;background:${fit.bg};color:${fit.color};border-color:${fit.border};white-space:nowrap">${e(fit.badge)}</span>
-      </div>`;
-    }).join('');
-    wrap.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-        <div style="font-weight:700;font-size:13px">📍 Расстановка и выбор позиций в схеме (${e(fm)})</div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          <button type="button" class="btn sm alt" id="auto_slots_btn" style="font-size:11.5px;padding:3px 9px">Автоподбор игроков</button>
-          ${hasCustomSlots ? `<button type="button" class="btn sm alt" id="reset_slots_btn" style="font-size:11.5px;padding:3px 9px" title="Вернуть стандартные позиции схемы ${e(fm)}">Сбросить позиции схемы</button>` : ''}
-        </div>
-      </div>
-      <div class="muted small" style="margin-bottom:6px">Вы можете сами изменить любую позицию слева (например, выбрать ЛП, ЦП, ПП вместо ОП) и назначить нужного игрока справа.</div>
-      <div>${rowsHtml}</div>
-      ${forcedList.length ? `<div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:#fffbeb;border:1px solid #fcd34d;color:#b45309;font-size:12px"><b>⚠ Предупреждение по роли:</b> ${e(forcedList.join('; '))} — крайне непривычная позиция (ВР в поле/в ворота или ЦЗ↔ЦФ); оценивается симулятором с учётом профиля игрока.</div>` : ''}
-    `;
-    wrap.querySelector('#auto_slots_btn')?.addEventListener('click', () => {
-      const targetSlots = currentSlots.length === 11 ? currentSlots.map(x => x.slot) : clientFormationSlots(fm);
-      const rematched = clientMatchStartersToSlots(targetSlots, sPids, poolById);
-      currentSlots = rematched.map(a => ({ slot: a.slotPos, pid: a.pid }));
-      renderSlotsEditor();
-      schedulePreview();
-    });
-    wrap.querySelector('#reset_slots_btn')?.addEventListener('click', () => {
-      currentSlots = [];
-      renderSlotsEditor();
-      schedulePreview();
-    });
-    wrap.querySelectorAll('.slot-pos-pick').forEach(sel => {
-      sel.addEventListener('change', () => {
-        const idx = Number(sel.dataset.slotIdx);
-        if (currentSlots[idx]) currentSlots[idx].slot = sel.value;
-        renderSlotsEditor();
-        schedulePreview();
-      });
-    });
-    wrap.querySelectorAll('.slot-pick').forEach(sel => {
-      sel.addEventListener('change', () => {
-        const idx = Number(sel.dataset.slotIdx);
-        const newPid = sel.value;
-        const oldPid = currentSlots[idx]?.pid;
-        const prevIdx = currentSlots.findIndex((x, k) => k !== idx && x.pid === newPid);
-        if (prevIdx >= 0 && oldPid) currentSlots[prevIdx].pid = oldPid;
-        if (currentSlots[idx]) currentSlots[idx].pid = newPid;
-        renderSlotsEditor();
-        schedulePreview();
-      });
     });
   };
 
@@ -12927,6 +13261,10 @@ function lineupForm(box, f, c, withT, app) {
         if (sel.value) currentRoles[sel.dataset.role] = sel.value;
         else delete currentRoles[sel.dataset.role];
         renderRolesEditor();
+        if (sel.dataset.role === 'captain') {
+          renderSlotsEditor();
+          applyLineupLockUi();
+        }
       });
     });
   };
@@ -13101,6 +13439,19 @@ function lineupForm(box, f, c, withT, app) {
   box.querySelector('.fm')?.addEventListener('input', () => {
     handleFormationEdit();
   });
+  box.querySelectorAll('.fm-preset-chip[data-fm-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (isLineupLocked()) return;
+      const fmEl = box.querySelector('.fm');
+      if (!fmEl) return;
+      fmEl.value = btn.dataset.fmPreset;
+      lastValidFm = btn.dataset.fmPreset;
+      currentSlots = [];
+      renderSlotsEditor();
+      applyLineupLockUi();
+      schedulePreview();
+    });
+  });
   box.querySelector('.reset-lineup-btn')?.addEventListener('click', () => {
     if (isLineupLocked()) {
       applyLineupLockUi();
@@ -13145,7 +13496,7 @@ function lineupForm(box, f, c, withT, app) {
     const speech = box.querySelector('.sp1')?.value || '';
     const training = box.querySelector('.tr1')?.value || '';
     const formation = box.querySelector('.fm')?.value || '4-3-3';
-    const slotsPayload = currentSlots.length === 11 && starters.length === 11 ? currentSlots : undefined;
+    const slotsPayload = currentSlots.length === starters.length && starters.length > 0 ? currentSlots : undefined;
 
     try {
       const res = await api('/club/tactics/preview', withT({ fid: f.id, starters, tactics, speech, training, formation, slots: slotsPayload }));
@@ -13168,14 +13519,14 @@ function lineupForm(box, f, c, withT, app) {
 
       liveBox.innerHTML = `
         ${coach ? `<div class="muted small" style="margin-bottom:6px"><b>👔 Главный тренер:</b> ${e(coach.name)}${isAdmin ? ` (профиль: ${e(coach.styleTitle || coach.style || 'сбалансированный')}, схема: ${e(coach.favoriteFormation || '4-3-3')})` : ''}</div>` : ''}
-        ${slotEntries.length === 11 ? `
+        ${slotEntries.length > 0 && (noRestrictions || slotEntries.length === 11) ? `
         <div style="margin-top:6px">
           <div style="font-weight:700;margin-bottom:4px">🧭 Соответствие позициям в схеме</div>
           ${forcedSlots.length
             ? forcedSlots.map(x => `<div class="small" style="color:#b45309">⚠️ <b>${e(poolById[x.pid]?.name || x.pid)}</b> (${e(clientPosLabel(poolById[x.pid] || x.naturalPos))} → <b>${e(x.slotPos)}</b>): ${e(x.fit.note || x.fit.label)}</div>`).join('')
             : (minorSlots.length
               ? `<div class="small" style="color:#0369a1">ℹ️ ${minorSlots.length} смен/адаптаций ролей (${minorSlots.map(x => `${e(poolById[x.pid]?.name || '')}: ${e(clientPosLabel(poolById[x.pid] || x.naturalPos))}→${e(x.slotPos)}`).join(', ')}) — оцениваются индивидуально по профилю игрока.</div>`
-              : '<div class="small" style="color:#15803d">✅ Все 11 игроков старта выходят на своих родных или дополнительных позициях.</div>')}
+              : `<div class="small" style="color:#15803d">✅ Все ${slotEntries.length} игроков старта выходят на своих родных или дополнительных позициях.</div>`)}
         </div>` : ''}
         ${isAdmin ? `<div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
@@ -13352,13 +13703,15 @@ function lineupForm(box, f, c, withT, app) {
     box.querySelectorAll('.role-pick').forEach(sel => {
       if (sel.value) rolesPayload[sel.dataset.role] = sel.value;
     });
-    const slotsPayload = [...box.querySelectorAll('.slot-pick')].map(sel => ({
-      slot: box.querySelector(`.slot-pos-pick[data-slot-idx="${sel.dataset.slotIdx}"]`)?.value || sel.dataset.slotPos,
-      pid: sel.value
-    }));
+    const slotsPayload = [...box.querySelectorAll('.slot-pick')]
+      .sort((a, b) => Number(a.dataset.slotIdx) - Number(b.dataset.slotIdx))
+      .map(sel => ({
+        slot: box.querySelector(`.slot-pos-pick[data-slot-idx="${sel.dataset.slotIdx}"]`)?.value || sel.dataset.slotPos,
+        pid: sel.value
+      }));
     const r = await act(() => api('/club/lineup', withT({
       fid: f.id,
-      formation: box.querySelector('.fm').value,
+      formation: clientNormalizeFormationStr(box.querySelector('.fm').value),
       starters,
       bench,
       slots: (slotsPayload.length === starters.length && slotsPayload.length > 0) ? slotsPayload : undefined,
@@ -13511,7 +13864,11 @@ function intraLineupForm(box, f, c, withT, app) {
       </div>
 
       <div style="margin-top:8px;padding:12px;border:1px solid var(--border);border-radius:8px;background:#fff" id="intra_tactics_pane">
-        <label class="small">Схема (${e(hLbl)} / ${e(aLbl)})<br><input id="intra_fm" placeholder="4-3-3"></label>
+        <label class="small">Схема (${e(hLbl)} / ${e(aLbl)}) <span class="muted">(можно написать любую: 4-1-2-1-2, 3-2-2-2-1, 5-5...)</span></label>
+        <div class="fm-row-box" style="margin-top:4px">
+          <input id="intra_fm" placeholder="4-3-3" style="max-width:170px">
+          <div class="fm-presets">${CLIENT_FORMATION_PRESETS.map(pf => `<button type="button" class="fm-preset-chip intra-fm-chip" data-intra-fm-preset="${pf}">${pf}</button>`).join('')}</div>
+        </div>
         <div id="intra_slots_editor" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--soft);border:1px solid var(--border)"></div>
         <div id="intra_subs_editor" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--soft);border:1px solid var(--border)"></div>
         <div id="intra_roles_editor" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--soft);border:1px solid var(--border)"></div>
@@ -13553,12 +13910,12 @@ function intraLineupForm(box, f, c, withT, app) {
       note.style.color = locked ? '#991b1b' : '';
     }
     if (!locked) return;
-    box.querySelectorAll('#intra_auto_btn, #intra_swap_btn, #intra_reset_btn, select[data-intra-p], #intra_fm, #intra_slots_editor select, #intra_slots_editor button, #intra_subs_editor input, #intra_subs_editor select, #intra_subs_editor button, #intra_roles_editor select, #intra_preset_sel, #intra_apply_preset, #intra_tc, #intra_sp, #intra_tr, #intra_clear_tc, #intra_clear_sp, #intra_clear_tr, #intra_save_btn').forEach(el => {
+    box.querySelectorAll('#intra_auto_btn, #intra_swap_btn, #intra_reset_btn, select[data-intra-p], #intra_fm, .intra-fm-chip, #intra_slots_editor select, #intra_slots_editor button, #intra_subs_editor input, #intra_subs_editor select, #intra_subs_editor button, #intra_roles_editor select, #intra_preset_sel, #intra_apply_preset, #intra_tc, #intra_sp, #intra_tr, #intra_clear_tc, #intra_clear_sp, #intra_clear_tr, #intra_save_btn').forEach(el => {
       el.disabled = true;
     });
   };
 
-  const isCompleteFormation = fm => /^\d(?:-\d){1,3}$/.test(String(fm || '').trim());
+  const isCompleteFormation = fm => clientIsValidFormationInput(fm);
 
   const renderSummary = () => {
     const h = getSidePids('home');
@@ -13627,19 +13984,19 @@ function intraLineupForm(box, f, c, withT, app) {
       if (!liveBox) return;
       const stSide = sideState[activeSide];
       const { sPids: starters } = getSidePids(activeSide);
-      const slotsPayload = stSide.slots.length === 11 && starters.length === 11 ? stSide.slots : undefined;
+      const slotsPayload = stSide.slots.length === starters.length && starters.length > 0 ? stSide.slots : undefined;
       try {
         const res = await api('/club/tactics/preview', withT({ fid: f.id, starters, tactics: stSide.tactics, speech: stSide.speech, training: stSide.training, formation: stSide.formation, slots: slotsPayload }));
         if (!res || !res.ok) return;
         const slotEntries = Array.isArray(res.slots) ? res.slots : [];
         const forcedSlots = slotEntries.filter(x => x.fit && (x.fit.severity === 'forced' || x.fit.severity === 'critical'));
         const minorSlots = slotEntries.filter(x => x.fit && x.fit.severity === 'minor');
-        liveBox.innerHTML = slotEntries.length === 11
+        liveBox.innerHTML = (slotEntries.length > 0 && (noRestrictions || slotEntries.length === 11))
           ? (forcedSlots.length
               ? forcedSlots.map(x => `<div class="small" style="color:#b45309">⚠️ <b>${e(poolById[x.pid]?.name || x.pid)}</b> (${e(clientPosLabel(poolById[x.pid] || x.naturalPos))} → <b>${e(x.slotPos)}</b>)</div>`).join('')
               : (minorSlots.length
                   ? `<div class="small" style="color:#0369a1">ℹ️ Роли со сменой позиции (${minorSlots.length}): ${minorSlots.map(x => `${e(poolById[x.pid]?.name || '')} → ${e(x.slotPos)}`).join(', ')} (по профилю)</div>`
-                  : '<div class="small" style="color:#15803d">✅ Все 11 игроков старта выходят на родные/подходящие позиции.</div>'))
+                  : `<div class="small" style="color:#15803d">✅ Все ${slotEntries.length} игроков старта выходят на родные/подходящие позиции.</div>`))
           : '<div class="small muted">Выберите 11 игроков старта, чтобы проверить расстановку на поле.</div>';
       } catch (_) {}
     }, 250);
@@ -13662,6 +14019,9 @@ function intraLineupForm(box, f, c, withT, app) {
     };
     const fmInp = box.querySelector('#intra_fm');
     if (fmInp) fmInp.value = stSide.formation;
+    box.querySelectorAll('.intra-fm-chip[data-intra-fm-preset]').forEach(btn => {
+      btn.classList.toggle('on', btn.dataset.intraFmPreset === String(stSide.formation || '').trim());
+    });
     const tcInp = box.querySelector('#intra_tc');
     if (tcInp) tcInp.value = stSide.tactics;
     const spInp = box.querySelector('#intra_sp');
@@ -13670,58 +14030,46 @@ function intraLineupForm(box, f, c, withT, app) {
     if (trInp) trInp.value = stSide.training;
     syncIntraCounts();
 
-    // Slots editor
+    // Slots editor (visual pitch)
     const slotsWrap = box.querySelector('#intra_slots_editor');
     if (slotsWrap) {
-      if (sPids.length !== 11) {
-        slotsWrap.innerHTML = `<div style="font-weight:700;font-size:13px;margin-bottom:4px">📍 Позиции на поле — ${e(sideLabel)}</div><div class="muted small">Выберите ровно 11 игроков в старт (${sPids.length}/11), чтобы настроить схему.</div>`;
-      } else {
-        const fm = isCompleteFormation(stSide.formation) ? stSide.formation : '4-3-3';
-        if (Array.isArray(stSide.slots) && stSide.slots.length === 11) {
-          stSide.slots = clientPatchSlotsOnChange(stSide.slots, sPids, poolById);
+      const fm = isCompleteFormation(stSide.formation) ? stSide.formation : (stSide.lastValidFm || '4-3-3');
+      renderInteractivePitchSlotsEditor({
+        wrap: slotsWrap,
+        fm,
+        sPids,
+        currentSlots: stSide.slots,
+        poolById,
+        roles: stSide.roles,
+        isAdmin,
+        fFatMap: {},
+        fAvailMap: {},
+        sideTheme: activeSide,
+        slotPosCls: 'intra-slot-pos',
+        slotPickCls: 'intra-slot-pick',
+        autoBtnId: 'intra_auto_slots',
+        resetBtnId: 'intra_reset_slots',
+        titleText: `📍 Визуальная схема ${e(fm)} — ${e(sideLabel)}`,
+        emptyMsg: noRestrictions
+          ? `Выберите хотя бы 1 игрока старта у «${e(sideLabel)}» (${sPids.length}), чтобы расставить их на поле.`
+          : `Выберите ровно 11 игроков в старт (${sPids.length}/11), чтобы настроить схему.`,
+        isLocked: isIntraLocked(),
+        allowAnyCount: noRestrictions,
+        onSyncSlots: valid => { stSide.slots = valid; },
+        onUpdateSlots: next => {
+          stSide.slots = next;
+          renderTacticsPane();
+        },
+        onResetSlots: () => {
+          stSide.slots = [];
+          renderTacticsPane();
+        },
+        onAutoSlots: defaultSlotsList => {
+          const targetSlots = stSide.slots.length === sPids.length ? stSide.slots.map(x => x.slot) : defaultSlotsList;
+          stSide.slots = clientMatchStartersToSlots(targetSlots, sPids, poolById).map(x => ({ slot: x.slotPos, pid: x.pid }));
+          renderTacticsPane();
         }
-        const assigned = clientAssignSlots(fm, sPids, stSide.slots, poolById);
-        stSide.slots = assigned.map(x => ({ slot: x.slotPos, pid: x.pid }));
-        const playerOpts = curPid => sPids.map(pid => {
-          const p = poolById[pid];
-          return `<option value="${e(pid)}" ${pid === curPid ? 'selected' : ''}>${e(clientPosLabel(p || '?'))} · ${e(p?.name || pid)}</option>`;
-        }).join('');
-        slotsWrap.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-            <div style="font-weight:700;font-size:13px">📍 Позиции по схеме ${e(fm)} — ${e(sideLabel)}</div>
-            <button type="button" class="btn sm alt" id="intra_auto_slots" style="font-size:11.5px;padding:3px 10px">✨ Авто-расстановка</button>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:6px">
-            ${assigned.map((item, idx) => {
-              const p = poolById[item.pid];
-              const fit = clientPosFit(p || 'ЦП', item.slotPos);
-              const posOpts = CLIENT_POSES.map(posCode => `<option value="${posCode}" ${posCode === item.slotPos ? 'selected' : ''}>${posCode}</option>`).join('');
-              return `<div style="display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:6px;background:${fit.bg};border:1px solid ${fit.border}">
-                <select class="intra-slot-pos" data-slot-idx="${idx}" style="width:62px;font-weight:700;padding:3px 4px">${posOpts}</select>
-                <select class="intra-slot-pick" data-slot-idx="${idx}" style="flex:1;min-width:120px">${playerOpts(item.pid)}</select>
-                <span class="small" style="color:${fit.color};font-weight:600;white-space:nowrap">${fit.severity === 'exact' ? '✓' : fit.severity === 'minor' ? '~' : '⚠'}</span>
-              </div>`;
-            }).join('')}
-          </div>`;
-        slotsWrap.querySelector('#intra_auto_slots')?.addEventListener('click', () => {
-          stSide.slots = clientMatchStartersToSlots(clientFormationSlots(fm), sPids, poolById).map(x => ({ slot: x.slotPos, pid: x.pid }));
-          renderTacticsPane();
-        });
-        slotsWrap.querySelectorAll('.intra-slot-pos').forEach(sel => sel.addEventListener('change', () => {
-          const idx = Number(sel.dataset.slotIdx);
-          if (stSide.slots[idx]) stSide.slots[idx].slot = sel.value;
-          renderTacticsPane();
-        }));
-        slotsWrap.querySelectorAll('.intra-slot-pick').forEach(sel => sel.addEventListener('change', () => {
-          const idx = Number(sel.dataset.slotIdx);
-          const newPid = sel.value;
-          const oldPid = stSide.slots[idx]?.pid;
-          const otherIdx = stSide.slots.findIndex((x, i) => i !== idx && x.pid === newPid);
-          if (otherIdx >= 0 && oldPid) stSide.slots[otherIdx].pid = oldPid;
-          if (stSide.slots[idx]) stSide.slots[idx].pid = newPid;
-          renderTacticsPane();
-        }));
-      }
+      });
     }
 
     // Subs editor
@@ -13767,6 +14115,7 @@ function intraLineupForm(box, f, c, withT, app) {
       rolesWrap.querySelectorAll('.intra-role-pick').forEach(sel => sel.addEventListener('change', () => {
         if (sel.value) stSide.roles[sel.dataset.role] = sel.value;
         else delete stSide.roles[sel.dataset.role];
+        if (sel.dataset.role === 'captain') renderTacticsPane();
       }));
     }
 
@@ -13804,8 +14153,25 @@ function intraLineupForm(box, f, c, withT, app) {
     if (isCompleteFormation(val) && val !== sideState[activeSide].lastValidFm) {
       sideState[activeSide].lastValidFm = val;
       sideState[activeSide].slots = [];
+      const curFocus = document.activeElement;
+      const selStart = curFocus && curFocus.id === 'intra_fm' ? curFocus.selectionStart : null;
       renderTacticsPane();
+      const restored = box.querySelector('#intra_fm');
+      if (restored && curFocus && curFocus.id === 'intra_fm') {
+        restored.focus();
+        if (selStart != null) restored.setSelectionRange(selStart, selStart);
+      }
     }
+  });
+  box.querySelectorAll('.intra-fm-chip[data-intra-fm-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (isIntraLocked()) return;
+      const fm = btn.dataset.intraFmPreset;
+      sideState[activeSide].formation = fm;
+      sideState[activeSide].lastValidFm = fm;
+      sideState[activeSide].slots = [];
+      renderTacticsPane();
+    });
   });
   box.querySelector('#intra_tc')?.addEventListener('input', ev => {
     if (isIntraLocked()) return;
@@ -13912,7 +14278,7 @@ function intraLineupForm(box, f, c, withT, app) {
       const { sPids, bPids } = getSidePids(sKey);
       const sSet = new Set(sPids);
       const stSide = sideState[sKey];
-      const fm = isCompleteFormation(stSide.formation) ? String(stSide.formation).trim() : '4-3-3';
+      const fm = clientNormalizeFormationStr(stSide.formation || stSide.lastValidFm || '4-3-3');
       const slotsPayload = clientAssignSlots(fm, sPids, stSide.slots, poolById).map(x => ({ slot: x.slotPos, pid: x.pid }));
       const cleanRoles = {};
       for (const [rk, rPid] of Object.entries(stSide.roles || {})) {

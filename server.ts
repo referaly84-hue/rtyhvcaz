@@ -13897,66 +13897,93 @@ function playerPositions(pOrPos: any): string[] {
 function playerPosLabel(p: any): string {
   return playerPositions(p).join(" / ");
 }
-function formationSlots(formation: string) {
-  const parts = String(formation || "4-3-3").split("-").map((x) => Math.max(0, Math.round(Number(x)))).filter((x) => x > 0);
-  const def = parts[0] || 4;
-  const fwd = parts.length >= 2 ? parts[parts.length - 1] : 3;
-  const midParts = parts.length >= 3 ? parts.slice(1, -1) : [Math.max(0, 10 - def - fwd)];
-  const totalMid = Math.max(0, 10 - def - fwd);
+function parseFormationNums(formation: string): number[] {
+  const raw = String(formation || "").trim();
+  const matches = raw.match(/\d+/g);
+  if (!matches || !matches.length) return [4, 3, 3];
+  const nums = matches.slice(0, 14).map((x) => Math.max(0, Math.min(20, Math.round(Number(x)))));
+  return nums.some((x) => x > 0) ? nums : [4, 3, 3];
+}
+function normalizeFormationStr(raw: any): string {
+  const s = String(raw || "").replace(/[<>]/g, "").trim();
+  if (!s) return "4-3-3";
+  if (/^\d+(?:[-/\s.,:]+\d+)*$/.test(s)) {
+    const nums = parseFormationNums(s);
+    return nums.join("-").slice(0, 36) || "4-3-3";
+  }
+  return s.slice(0, 36) || "4-3-3";
+}
+function buildOutfieldLineSlots(count: number, lineIdx: number, totalLines: number): string[] {
+  if (count <= 0) return [];
+  if (totalLines === 1) {
+    if (count === 1) return ["ЦФ"];
+    if (count === 2) return ["ЦЗ", "ЦФ"];
+    if (count === 3) return ["ЦЗ", "ЦП", "ЦФ"];
+    const slots: string[] = [];
+    const defCnt = Math.max(1, Math.round(count * 0.35));
+    const fwdCnt = Math.max(1, Math.round(count * 0.25));
+    const midCnt = Math.max(0, count - defCnt - fwdCnt);
+    slots.push(...buildOutfieldLineSlots(defCnt, 0, 3));
+    slots.push(...buildOutfieldLineSlots(midCnt, 1, 3));
+    slots.push(...buildOutfieldLineSlots(fwdCnt, 2, 3));
+    return slots.slice(0, count);
+  }
+  if (lineIdx === 0) {
+    if (count === 1) return ["ЦЗ"];
+    if (count === 2) return ["ЦЗ", "ЦЗ"];
+    if (count === 3) return ["ЦЗ", "ЦЗ", "ЦЗ"];
+    if (count === 4) return ["ЛЗ", "ЦЗ", "ЦЗ", "ПЗ"];
+    if (count === 5) return ["ЛЗ", "ЦЗ", "ЦЗ", "ЦЗ", "ПЗ"];
+    return ["ЛЗ", ...Array(count - 2).fill("ЦЗ"), "ПЗ"];
+  }
+  if (lineIdx === totalLines - 1) {
+    if (count === 1) return ["ЦФ"];
+    if (count === 2) return ["ЦФ", "ЦФ"];
+    if (count === 3) return ["ЛВ", "ЦФ", "ПВ"];
+    if (count === 4) return ["ЛВ", "ЦФ", "ЦФ", "ПВ"];
+    return ["ЛВ", ...Array(count - 2).fill("ЦФ"), "ПВ"];
+  }
+  if (totalLines === 3) {
+    if (count === 1) return ["ЦП"];
+    if (count === 2) return ["ЦП", "ЦП"];
+    if (count === 3) return ["ОП", "ЦП", "АП"];
+    if (count === 4) return ["ЛП", "ЦП", "ЦП", "ПП"];
+    if (count === 5) return ["ЛП", "ОП", "ЦП", "АП", "ПП"];
+    return ["ЛП", "ОП", ...Array(count - 4).fill("ЦП"), "АП", "ПП"];
+  }
+  if (lineIdx === 1) {
+    if (count === 1) return ["ОП"];
+    if (count === 2) return ["ОП", "ОП"];
+    if (count === 3) return ["ЦП", "ОП", "ЦП"];
+    if (count === 4) return ["ЛП", "ЦП", "ЦП", "ПП"];
+    return ["ЛП", "ОП", ...Array(count - 4).fill("ЦП"), "ОП", "ПП"];
+  }
+  if (lineIdx === totalLines - 2) {
+    if (count === 1) return ["АП"];
+    if (count === 2) return ["АП", "АП"];
+    if (count === 3) return ["ЛВ", "АП", "ПВ"];
+    if (count === 4) return ["ЛП", "ЦП", "АП", "ПП"];
+    return ["ЛП", "ЦП", "АП", ...Array(count - 4).fill("ЦП"), "ПП"];
+  }
+  if (count === 1) return ["ЦП"];
+  if (count === 2) return ["ЦП", "ЦП"];
+  if (count === 3) return ["ЛП", "ЦП", "ПП"];
+  if (count === 4) return ["ЛП", "ЦП", "ЦП", "ПП"];
+  return ["ЛП", ...Array(count - 2).fill("ЦП"), "ПП"];
+}
+function formationSlots(formation: string, targetCount = 11) {
+  const nTarget = Math.max(1, Math.min(11, Math.round(Number(targetCount) || 11)));
+  const nums = parseFormationNums(formation);
+  const sumAll = nums.reduce((a, b) => a + b, 0);
+  const hasExplicitGk = nums.length >= 2 && nums[0] === 1 && sumAll === nTarget;
+  const outfield = (hasExplicitGk ? nums.slice(1) : nums).filter((x) => x > 0);
+  const lines = outfield.length ? outfield : [4, 3, 3];
   const slots: string[] = ["ВР"];
-  if (def === 1) slots.push("ЦЗ");
-  else if (def === 2) slots.push("ЦЗ", "ЦЗ");
-  else if (def === 3) slots.push("ЦЗ", "ЦЗ", "ЦЗ");
-  else if (def === 4) slots.push("ЛЗ", "ЦЗ", "ЦЗ", "ПЗ");
-  else if (def === 5) slots.push("ЛЗ", "ЦЗ", "ЦЗ", "ЦЗ", "ПЗ");
-  else {
-    slots.push("ЛЗ");
-    for (let i = 0; i < def - 2; i++) slots.push("ЦЗ");
-    slots.push("ПЗ");
+  for (let i = 0; i < lines.length; i++) {
+    slots.push(...buildOutfieldLineSlots(lines[i], i, lines.length));
   }
-  if (midParts.length >= 2 && midParts.reduce((a, b) => a + b, 0) === totalMid) {
-    const dm = midParts[0];
-    const am = midParts[midParts.length - 1];
-    const cm = midParts.length >= 3 ? midParts.slice(1, -1).reduce((a, b) => a + b, 0) : 0;
-    if (dm === 1) slots.push("ОП");
-    else if (dm === 2) slots.push("ОП", "ОП");
-    else if (dm === 3) slots.push("ЦП", "ОП", "ЦП");
-    else if (dm === 4) slots.push("ЛП", "ЦП", "ЦП", "ПП");
-    else if (dm >= 5) {
-      slots.push("ЛП", "ОП", "ЦП", "ОП", "ПП");
-      for (let i = 5; i < dm; i++) slots.push("ЦП");
-    }
-    for (let i = 0; i < cm; i++) slots.push("ЦП");
-    if (am === 1) slots.push("АП");
-    else if (am === 2) slots.push("АП", "АП");
-    else if (am === 3) slots.push("ЛВ", "АП", "ПВ");
-    else if (am === 4) slots.push("ЛП", "ЦП", "АП", "ПП");
-    else if (am >= 5) {
-      slots.push("ЛП", "ЦП", "АП", "ЦП", "ПП");
-      for (let i = 5; i < am; i++) slots.push("АП");
-    }
-  } else {
-    if (totalMid === 1) slots.push("ЦП");
-    else if (totalMid === 2) slots.push("ЦП", "ЦП");
-    else if (totalMid === 3) slots.push("ОП", "ЦП", "АП");
-    else if (totalMid === 4) slots.push("ЛП", "ЦП", "ЦП", "ПП");
-    else if (totalMid === 5) slots.push("ЛП", "ОП", "ЦП", "АП", "ПП");
-    else if (totalMid >= 6) {
-      slots.push("ЛП", "ОП", "ЦП", "ЦП", "АП", "ПП");
-      for (let i = 6; i < totalMid; i++) slots.push("ЦП");
-    }
-  }
-  if (fwd === 1) slots.push("ЦФ");
-  else if (fwd === 2) slots.push("ЦФ", "ЦФ");
-  else if (fwd === 3) slots.push("ЛВ", "ЦФ", "ПВ");
-  else if (fwd === 4) slots.push("ЛВ", "ЦФ", "ЦФ", "ПВ");
-  else if (fwd >= 5) {
-    slots.push("ЛВ");
-    for (let i = 0; i < fwd - 2; i++) slots.push("ЦФ");
-    slots.push("ПВ");
-  }
-  while (slots.length < 11) slots.push("ЦП");
-  return slots.slice(0, 11);
+  while (slots.length < nTarget) slots.push("ЦП");
+  return slots.slice(0, nTarget);
 }
 var SLOT_RU_NAME: Record<string, string> = {
   "ВР": "вратаря",
@@ -14094,9 +14121,9 @@ function evaluatePositionFit(playerOrPos: any, slotPos: string) {
   return best;
 }
 function assignFormationSlots(formation: string, starterIds: string[], explicitSlots?: any) {
-  const slots = formationSlots(formation);
   const starters = (starterIds || []).slice(0, 11);
   if (!starters.length) return { entries: [] as any[], byPid: {} as Record<string, any> };
+  const slots = formationSlots(formation, starters.length);
   const validSet = new Set(starters);
   if (Array.isArray(explicitSlots) && explicitSlots.length === starters.length) {
     const seen = new Set<string>();
@@ -14171,8 +14198,19 @@ function assignFormationSlots(formation: string, starterIds: string[], explicitS
   return { entries, byPid };
 }
 function parseFormation(f) {
-  const n = String(f || "4-3-3").split("-").map(Number).filter((x) => x > 0);
-  const def = n[0] || 4, fwd = n[n.length - 1] || 3, mid = 10 - def - fwd;
+  const raw = parseFormationNums(f || "4-3-3");
+  const sumAll = raw.reduce((a, b) => a + b, 0);
+  const n = (raw.length >= 2 && raw[0] === 1 && sumAll === 11 ? raw.slice(1) : raw).filter((x) => x > 0);
+  if (!n.length) return { def: 4, mid: 3, fwd: 3 };
+  if (n.length === 1) {
+    const tot = n[0];
+    const def = Math.max(1, Math.round(tot * 0.35));
+    const fwd = Math.max(1, Math.round(tot * 0.25));
+    return { def, mid: Math.max(0, tot - def - fwd), fwd };
+  }
+  const def = n[0];
+  const fwd = n[n.length - 1];
+  const mid = n.length >= 3 ? n.slice(1, -1).reduce((a, b) => a + b, 0) : Math.max(0, 10 - def - fwd);
   return { def, mid: Math.max(0, mid), fwd };
 }
 function autoPick(avail, F, used = /* @__PURE__ */ new Set()) {
@@ -14848,8 +14886,8 @@ ${targetSides.map((s) => `  "${s}": {
       if (!gen || typeof gen !== "object") continue;
       const tid = f[s];
       const baseL = ctx.lineup[s] || {};
-      const candFm = /^\d+(?:-\d+){1,3}$/.test(String(gen.formation || "").trim())
-        ? String(gen.formation).trim()
+      const candFm = String(gen.formation || "").trim()
+        ? normalizeFormationStr(gen.formation)
         : (baseL.formation || "4-3-3");
       const ownIds = new Set(squadOf(tid).filter((p) => p && isAvail(p, f.date, f.comp, tid)).map((p) => p.id));
       const llmStarters = Array.isArray(gen.starterIds)
@@ -28833,7 +28871,7 @@ app.post("/api/club/lineup", needClub, (req, res) => {
           if (!isAvail(player(id), f.date, f.comp, req.tid)) return { err: `${player(id)?.name} недоступен (${unavailText(player(id), f.date, f.comp, req.tid) || "травма / дисквалификация"})` };
         }
       }
-      const fm = /^\d(-\d){1,3}$/.test(payload?.formation || "") ? payload.formation : "4-3-3";
+      const fm = normalizeFormationStr(payload?.formation);
       const slotRes = assignFormationSlots(fm, st, payload?.slots);
       const orderedSt = slotRes.entries.length === st.length ? slotRes.entries.map((e) => e.pid) : st;
       const roles = normalizeRoles(payload?.roles, sq);
@@ -28932,7 +28970,7 @@ app.post("/api/club/lineup", needClub, (req, res) => {
       return fail(res, `Превышен лимит легионеров на поле в ${compLabel}: в стартовом составе ${legionStarters.length} легионеров, разрешено максимум ${matchLegLimit.onPitch} (лимит ${matchLegLimit.label} на сезон ${f.season || S()})`);
     }
   }
-  const fm = /^\d(-\d){1,3}$/.test(req.body.formation || "") ? req.body.formation : "4-3-3";
+  const fm = normalizeFormationStr(req.body.formation);
   const bench = benchIds0;
   const slotRes = assignFormationSlots(fm, st, req.body.slots);
   const orderedSt = slotRes.entries.length === st.length ? slotRes.entries.map((e) => e.pid) : st;
@@ -29088,7 +29126,7 @@ app.post("/api/club/tactics/preview", needClub, (req, res) => {
   const isAdmin = req.me?.role === "admin";
   const coach = getCoachForTeam(req.tid);
   const staff = getStaffForTeam(req.tid);
-  const fm = req.body.formation || "4-3-3";
+  const fm = normalizeFormationStr(req.body.formation);
   const starters = Array.isArray(req.body.starters) ? req.body.starters : [];
   const slotResult = starters.length ? assignFormationSlots(fm, starters, req.body.slots) : { entries: [], byPid: {} };
   const fObjForBonus = req.body.fid ? fx(req.body.fid) : null;
